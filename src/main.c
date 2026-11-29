@@ -587,8 +587,7 @@ static void add_summary_row(const char *label, const char *value)
     lv_obj_set_style_pad_bottom(row, 6, 0);
 }
 
-/* "Yes, delete" on the cleanup page and "I accept" on the HelixScreen page
- * only work after a 10 s countdown. */
+/* "Yes, delete" on the cleanup page only works after a 10 s countdown. */
 #define OC_CONFIRM_WAIT 10
 static lv_timer_t *confirm_timer;
 static lv_obj_t *confirm_button;
@@ -996,7 +995,7 @@ static void show_page(enum page next)
             "accept this?");
         lv_obj_clear_flag(notice_label, LV_OBJ_FLAG_HIDDEN);
         add_button("Back", "helix-back");
-        add_confirm_button(LV_SYMBOL_OK "  I accept", "helix-accept");
+        add_button(LV_SYMBOL_OK "  I accept", "helix-accept");
         break;
     case PAGE_READY:
         if (update_configs) {

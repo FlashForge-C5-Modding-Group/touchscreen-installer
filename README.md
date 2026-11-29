@@ -19,8 +19,7 @@ The flow is:
    in `/usr/data/grumpyscreen/grumpyscreen.cfg` to the SBC; HelixScreen's setup
    wizard asks for the SBC's address itself. HelixScreen has limited support: it
    uses a lot of the printer's CPU and memory, so Klipper can stop a print with
-   "Timer too close". A warning page says so, and its "I accept" button only
-   works after 10 seconds.
+   "Timer too close". A warning page says so before you accept it.
 4. Back up `/usr/prog/PROGRAM/software/firmwareExe` (the only file changed in
    FlashForge's program folder), `/usr/prog/moonraker`, `/usr/data/opencreator`,
    `/usr/data/mainsail`, `/usr/data/fluidd`, `/usr/data/nginx` and
