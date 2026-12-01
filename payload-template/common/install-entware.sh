@@ -157,25 +157,35 @@ fi
 # so an opkg upgrade doesn't bring 2.46 back.
 BINUTILS_PIN=2.45.1-1
 BINUTILS_PACKAGES="libbfd libctf libopcodes objdump ar binutils"
-binutils_version=$(/opt/bin/opkg list-installed binutils 2>/dev/null | sed -n 's/^binutils - //p')
-case "$binutils_version" in
-""|"$BINUTILS_PIN"|2.4[0-5]*|2.[0-3]*) ;;
+installed_binutils() { /opt/bin/ld --version 2>/dev/null | sed -n 's/.*Binutils) //p' | head -1; }
+case "$(installed_binutils)" in
+2.4[0-5]*|2.[0-3]*) ;;
 *)
-    echo "STAGE Installing binutils $BINUTILS_PIN (Entware's $binutils_version can't link Pillow)"
-    urls=
+    echo "STAGE Installing binutils $BINUTILS_PIN (Entware's $(installed_binutils) ld can't link Pillow)"
+    # Download the .ipk files, then install them with --force-downgrade AND
+    # --force-reinstall. Passing the URLs straight to opkg with the packages
+    # held made opkg keep the newer installed version ("Package binutils
+    # (2.46.0-1) ... is up to date"), so ld stayed 2.46 and the link crashed
+    # (issue #24).
+    pin_dir=$(mktemp -d "${TMPDIR:-/tmp}/oc-binutils.XXXXXX") || die "cannot make a binutils download folder"
     for package in $BINUTILS_PACKAGES; do
-        urls="$urls $ENTWARE/archive/${package}_${BINUTILS_PIN}_mipsel-3.4.ipk"
+        wget -q -O "$pin_dir/$package.ipk" \
+            "$ENTWARE/archive/${package}_${BINUTILS_PIN}_mipsel-3.4.ipk" \
+            || die "cannot download binutils $BINUTILS_PIN ($package)"
     done
-    # shellcheck disable=SC2086
-    oc_run_staged /opt/bin/opkg install --force-downgrade $urls \
-        || die "cannot install binutils $BINUTILS_PIN"
+    /opt/bin/opkg flag hold $BINUTILS_PACKAGES >/dev/null 2>&1 || true
+    oc_run_staged /opt/bin/opkg install --force-downgrade --force-reinstall \
+        "$pin_dir"/*.ipk || die "cannot install binutils $BINUTILS_PIN"
+    rm -rf "$pin_dir"
+    case "$(installed_binutils)" in
+    2.4[0-5]*|2.[0-3]*) ;;
+    *) die "binutils is still $(installed_binutils) after the downgrade to $BINUTILS_PIN" ;;
+    esac
     ;;
 esac
-if [ -n "$binutils_version" ]; then
-    for package in $BINUTILS_PACKAGES; do
-        /opt/bin/opkg flag hold "$package" >/dev/null 2>&1 || true
-    done
-fi
+for package in $BINUTILS_PACKAGES; do
+    /opt/bin/opkg flag hold "$package" >/dev/null 2>&1 || true
+done
 
 if [ ! -f /opt/include/stdio.h ]; then
     echo "STAGE Installing compiler headers"
