@@ -28,8 +28,8 @@ find "$OUT" -name '*.sh' -exec sed -i 's/\r$//' {} +
 echo "USB files in $OUT:"
 (cd "$OUT" && find . -type f | sort)
 
-# The release zip, named like the OpenCreator releases: "Public Alpha 7.2"
-# in install.sh gives OpenCreator-Alpha-7.2.zip, beside the folder.
+# The release zip, named like the OpenCreator releases: "Public Beta 0.1.0"
+# in install.sh gives OpenCreator-Beta-0.1.0.zip, beside the folder.
 release=$(sed -n 's/^INSTALLER_RELEASE="Public \(.*\)"$/\1/p' "$ROOT/scripts/install.sh")
 [ -n "$release" ] || { echo "no INSTALLER_RELEASE in install.sh" >&2; exit 1; }
 ZIP=$(dirname "$OUT")/OpenCreator-$(echo "$release" | tr ' ' '-').zip

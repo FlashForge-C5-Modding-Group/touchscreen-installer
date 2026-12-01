@@ -63,11 +63,21 @@ Both modes start with:
    `opkg install` git, curl and gcc (plus Python and Moonraker's build
    dependencies in SoC mode, or socat in tunnel mode). Entware's compiler
    headers go in `/opt/include`, and `/etc/profile` gets `/opt/bin` on `PATH`.
-   An existing Entware is reused. Packages damaged by an interrupted download
+   An existing Entware is reused if opkg runs; one that has `/opt/bin/opkg`
+   but can't run it (half-extracted, damaged or the wrong architecture) is
+   unmounted, moved aside to `/usr/data/bin/opt.broken` (kept, not deleted)
+   and installed again, with `generic.sh` run on the system's tools. Packages
+   damaged by an interrupted download
    are reinstalled (`opkg install --force-reinstall`): those with a file from
    their opkg file list missing, and those with a program whose shared
    libraries don't all resolve (checked with `LD_TRACE_LOADED_OBJECTS`, which
    lists them without running it).
+
+   Until Entware works, the backend leaves `/opt/bin` off `PATH`
+   (`use_entware` in `scripts/install.sh`, checked again after each step):
+   Entware's tar, grep, find, xz and curl shadow the system's, and a broken
+   one would otherwise fail the backup and every other step before the
+   Entware step could repair it.
 2. **LoopScript** (`common/install-loopscript.sh`): opencreator-fs's
    `firmwareExe` replaces `/usr/prog/PROGRAM/software/firmwareExe` (the stock
    binary is kept once as `/usr/data/opencreator/firmwareExe.stock`), with its

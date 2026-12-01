@@ -64,18 +64,39 @@ oc_set_clock || true
 echo "STAGE Enabling legacy NaN"
 busybox devmem "$OC_NAN_ADDR" 8 1
 
-if [ -x /opt/bin/opkg ]; then
+# Installed means opkg runs, not that the file is there: a half-extracted,
+# damaged or wrong-architecture Entware has /opt/bin/opkg but can't run it,
+# and would otherwise fail every later opkg call. Such an install is moved
+# aside (kept, not deleted) and Entware is installed again.
+opkg_works() {
+    /opt/bin/opkg print-architecture >/dev/null 2>&1 &&
+        /opt/bin/opkg list-installed >/dev/null 2>&1
+}
+if [ -x /opt/bin/opkg ] && opkg_works; then
     echo "STAGE Entware already installed"
 else
+    if [ -e /opt/bin ]; then
+        echo "WARN Entware on /opt doesn't work (opkg can't run: half-installed, damaged or the wrong architecture); installing it again"
+        if grep -q ' /opt ' /proc/mounts; then
+            umount /opt 2>/dev/null || umount -l /opt || die "cannot unmount the broken Entware on /opt"
+        fi
+        if [ -d "$OPT_STORE" ]; then
+            rm -rf "$OPT_STORE.broken"
+            mv "$OPT_STORE" "$OPT_STORE.broken" || die "cannot move the broken Entware aside"
+            echo "STAGE The broken Entware is kept in $OPT_STORE.broken; delete it once everything works"
+        fi
+    fi
     mkdir -p "$OPT_STORE"
     grep -q ' /opt ' /proc/mounts || mount --bind "$OPT_STORE" /opt \
         || die "cannot bind-mount $OPT_STORE on /opt"
 fi
 if [ ! -x /opt/bin/opkg ]; then
     echo "STAGE Installing Entware"
-    wget -O - "$ENTWARE/installer/generic.sh" | sh || die "Entware installer failed"
+    # With the system's tools: a leftover /opt/bin/wget or tar must not run it
+    wget -O - "$ENTWARE/installer/generic.sh" | PATH=/usr/sbin:/usr/bin:/sbin:/bin sh ||
+        die "Entware installer failed"
 fi
-[ -x /opt/bin/opkg ] || die "opkg missing after the Entware install"
+opkg_works || die "opkg doesn't run after the Entware install"
 
 installed=$(/opt/bin/opkg list-installed 2>/dev/null | cut -d' ' -f1)
 missing=

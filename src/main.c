@@ -43,7 +43,7 @@ static char current_action[16];
 static bool kernel_ok;
 static char kernel_text[160] = "unknown";
 static char installer_version[32] = "?";
-/* The release's name for people ("Public Alpha Version 1"); the
+/* The release's name for people ("Public Beta 0.1.0"); the
  * version above is the one-word id the install record compares. */
 static char release_name[64];
 static char mcu_drive[48] = "none", mcu_boards[48] = "none";

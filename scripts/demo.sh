@@ -19,8 +19,8 @@ case "$1" in
         # OC_DEMO_INSTALLED=<version>: a previous install of that version
         # (this installer's version shows the up-to-date screen).
         if [ -n "${OC_DEMO_INSTALLED:-}" ]; then
-            echo "VERSION ${OC_DEMO_VERSION:-0.0.7.9}"
-            echo "RELEASE Public Alpha 7.8"
+            echo "VERSION ${OC_DEMO_VERSION:-0.1.0}"
+            echo "RELEASE Public Beta 0.1.0"
             echo "PREVIOUS $OC_DEMO_INSTALLED soc fluidd yes"
         fi
         if [ "${OC_DEMO_OFFLINE:-0}" = 1 ] && [ ! -e "$DEMO_ONLINE" ]; then

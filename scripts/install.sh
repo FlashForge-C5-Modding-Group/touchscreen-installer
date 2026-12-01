@@ -17,8 +17,37 @@ TOUCHSCREEN=${6:-yes}
 DEMO_ROOT=${OC_DEMO_ROOT:-}
 export OC_DEMO_ROOT="$DEMO_ROOT"
 # Entware (installed by the first payload step) provides git, curl, gcc
-# and Python; later steps find it here.
-export PATH=/opt/bin:/opt/sbin:$PATH
+# and Python; later steps find it here, ahead of the system's tools. Only
+# while it works: a broken or half-installed /opt/bin would shadow the
+# system's tar, grep, find, xz and curl and stop the installer before the
+# Entware step can repair it. OC_OPT stands in for /opt in tests.
+OPT=${OC_OPT:-/opt}
+SYSTEM_PATH=
+oc_ifs=$IFS
+IFS=:
+for dir in $PATH; do  # shell only: any external tool could be a broken one
+    case $dir in "$OPT/bin"|"$OPT/sbin"|"") ;; *) SYSTEM_PATH=${SYSTEM_PATH:+$SYSTEM_PATH:}$dir ;; esac
+done
+IFS=$oc_ifs
+entware_ok() {
+    "$OPT/bin/opkg" print-architecture >/dev/null 2>&1 || return 1
+    for tool in tar grep find xz curl; do
+        [ ! -e "$OPT/bin/$tool" ] || "$OPT/bin/$tool" --version >/dev/null 2>&1 || return 1
+    done
+}
+ENTWARE_WARNED=0
+use_entware() {
+    if entware_ok; then
+        export PATH="$OPT/bin:$OPT/sbin:$SYSTEM_PATH"
+        return 0
+    fi
+    export PATH="$SYSTEM_PATH"
+    if [ -e "$OPT/bin" ] && [ "$ENTWARE_WARNED" = 0 ]; then
+        ENTWARE_WARNED=1
+        printf 'WARN Entware on %s does not work; using the system tools until it is repaired\n' "$OPT"
+    fi
+}
+use_entware
 # Started from the USB boot hook, HOME is the read-only / (pip then fails to
 # write /.cache), and /tmp is a small RAM disk; use /usr/data for both.
 if [ -z "$DEMO_ROOT" ]; then
@@ -32,8 +61,8 @@ if [ -z "$DEMO_ROOT" ]; then
 fi
 STATE_DIR=${OC_STATE_DIR:-"$DEMO_ROOT/usr/data/opencreator"}
 INSTALL_STATE=$STATE_DIR/install.json
-INSTALLER_VERSION=0.0.7.9
-INSTALLER_RELEASE="Public Alpha 7.8"
+INSTALLER_VERSION=0.1.0
+INSTALLER_RELEASE="Public Beta 0.1.0"
 MIN_FREE_KB=${OC_MIN_FREE_KB:-262144}
 BACKUP_FOLDERS="usr/prog/PROGRAM/software/firmwareExe usr/prog/moonraker usr/data/opencreator
 usr/data/mainsail usr/data/fluidd usr/data/nginx usr/prog/c5-tunnel-socat
@@ -613,6 +642,8 @@ run_step() {  # run_step installers/MODE/NN-name.sh
         OC_KERNEL_PACKAGE="$KERNEL_PACKAGE" OC_NAN_ADDR="$NAN_ADDR" \
         OC_BACKUP="$BACKUP_TARGET" OC_UPDATE=1 OC_KEEP_WEB=1 /bin/sh "$PAYLOAD/$1" ||
         { ensure_app_startup; die "failed: ${1##*/}"; }
+    # The Entware step may just have installed or repaired it
+    use_entware
 }
 # Update Configs: compares the choices with the install record and only
 # applies what differs. Nothing is backed up and nothing already installed
