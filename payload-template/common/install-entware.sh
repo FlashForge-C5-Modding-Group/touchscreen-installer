@@ -90,13 +90,24 @@ else
     grep -q ' /opt ' /proc/mounts || mount --bind "$OPT_STORE" /opt \
         || die "cannot bind-mount $OPT_STORE on /opt"
 fi
-if [ ! -x /opt/bin/opkg ]; then
-    echo "STAGE Installing Entware"
-    # With the system's tools: a leftover /opt/bin/wget or tar must not run it
-    wget -O - "$ENTWARE/installer/generic.sh" | PATH=/usr/sbin:/usr/bin:/sbin:/bin sh ||
-        die "Entware installer failed"
+if [ ! -x /opt/bin/opkg ] || ! opkg_works; then
+    # bin.entware.net sometimes answers 503 (busy) for opkg itself; Entware's
+    # generic.sh then carries on without it and still says Congratulations.
+    # Try again a few times before giving up.
+    for wait in 0 15 30 60 120; do
+        if [ "$wait" -gt 0 ]; then
+            echo "WARN Entware's server didn't deliver opkg; trying again in ${wait}s"
+            sleep "$wait"
+        fi
+        echo "STAGE Installing Entware"
+        # With the system's tools: a leftover /opt/bin/wget or tar must not run it
+        wget -O - "$ENTWARE/installer/generic.sh" | PATH=/usr/sbin:/usr/bin:/sbin:/bin sh || true
+        if opkg_works; then
+            break
+        fi
+    done
 fi
-opkg_works || die "opkg doesn't run after the Entware install"
+opkg_works || die "Entware's server (bin.entware.net) didn't deliver opkg after 5 tries; it's probably down for a moment. Run the installer again later"
 
 installed=$(/opt/bin/opkg list-installed 2>/dev/null | cut -d' ' -f1)
 missing=
