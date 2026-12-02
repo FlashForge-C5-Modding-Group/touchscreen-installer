@@ -97,7 +97,17 @@ else
     if ! build_chelper; then
         echo "STAGE Rebuilding Kalico's C helper from scratch"
         rm -f "$KLIPPER/klippy/chelper/c_helper.so"
-        build_chelper || die "c_helper.so build failed; check /opt/bin/gcc"
+        if ! build_chelper; then
+            # What a bug report needs: which gcc ran, its version and target, the
+            # Entware packages and the python-hf wrapper in front of it
+            echo "STAGE Toolchain:"
+            (PATH="$PYHF/cc/bin:/opt/bin:$PATH"; command -v gcc; ls -l /opt/bin/gcc /opt/bin/ld) 2>&1 | sed 's/^/STAGE   /'
+            { /opt/bin/gcc --version | head -n 1; /opt/bin/gcc -dumpmachine; } 2>&1 | sed 's/^/STAGE   /'
+            /opt/bin/ld --version 2>&1 | head -n 1 | sed 's/^/STAGE   /'
+            /opt/bin/opkg list-installed 2>/dev/null | grep -E '^(gcc|libgcc|binutils|libbfd|libzstd) ' | sed 's/^/STAGE   /'
+            head -n 8 "$PYHF/cc/bin/gcc" 2>&1 | sed 's/^/STAGE   wrapper: /'
+            die "c_helper.so build failed; check /opt/bin/gcc"
+        fi
     fi
 fi
 
