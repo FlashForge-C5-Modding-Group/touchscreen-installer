@@ -190,7 +190,11 @@ detection; demo installs default to `Creator5Pro`.
 
 Entware's binaries need legacy NaN, which is switched on by writing one byte
 with `busybox devmem` at an address that depends on the FlashForge kernel
-package (`/usr/prog/PROGRAM/kernel/<version>`):
+package. The running kernel is recognised by its build banner in
+`/proc/version` (each archived package has its own), not by the folders in
+`/usr/prog/PROGRAM/kernel/`: after a FlashForge update those can hold the old
+package too, and its address is another byte of the new kernel. An unknown
+banner falls back to the newest folder.
 
 | Kernel package | Address |
 | --- | --- |

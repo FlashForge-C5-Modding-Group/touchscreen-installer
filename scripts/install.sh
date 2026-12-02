@@ -113,11 +113,24 @@ detect_model() {
     PID=unknown
     return 1
 }
-# Sets KERNEL_PACKAGE from /usr/prog/PROGRAM/kernel/<version> and NAN_ADDR
-# to that kernel's legacy-NaN switch (as in 01-fixnan.sh). OC_KERNEL_PACKAGE
-# overrides it, and demo installs default to 2.0.7 (FlashForge 1.9.9).
+# Sets KERNEL_PACKAGE to the running kernel's package and NAN_ADDR to its
+# legacy-NaN switch (as in 01-fixnan.sh). The kernel is recognised by its
+# build banner: after a FlashForge update /usr/prog/PROGRAM/kernel/ can hold
+# the old package too, and writing the old package's address flips another
+# byte of the running kernel. An unknown banner falls back to the newest
+# package folder. OC_KERNEL_PACKAGE overrides it, and demo installs default to
+# 2.0.7 (FlashForge 1.9.9).
+running_kernel() {
+    case "$(cat "$DEMO_ROOT/proc/version" 2>/dev/null)" in
+        *"#1 SMP PREEMPT Wed Sep 16 09:24:52 CST 2026"*) echo 2.0.8 ;;
+        *"#6 SMP PREEMPT Tue Aug 25 10:37:57 CST 2026"*) echo 2.0.7 ;;
+        *"#156 SMP PREEMPT Mon Jul 20 22:18:57 PDT 2026"*) echo 2.0.6 ;;
+        *"#126 SMP PREEMPT Mon Oct 28 18:48:28 PDT 2024"*) echo 2.0.1 ;;
+        *) ls "$DEMO_ROOT/usr/prog/PROGRAM/kernel/" 2>/dev/null | sort | tail -n 1 ;;
+    esac
+}
 kernel_supported() {
-    KERNEL_PACKAGE=${OC_KERNEL_PACKAGE:-$(ls "$DEMO_ROOT/usr/prog/PROGRAM/kernel/" 2>/dev/null | head -n 1)}
+    KERNEL_PACKAGE=${OC_KERNEL_PACKAGE:-$(running_kernel)}
     if [ -z "$KERNEL_PACKAGE" ] && [ -n "$DEMO_ROOT" ]; then KERNEL_PACKAGE=2.0.7; fi
     case "$KERNEL_PACKAGE" in
         2.0.1|2.0.2|2.0.3|2.0.4|2.0.5|2.0.6) NAN_ADDR=0x00a130d1 ;;

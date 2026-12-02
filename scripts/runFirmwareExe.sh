@@ -14,8 +14,17 @@ echo "=== $(date) $*"
 [ "$(uname -m)" = mips ] || { echo "not a Creator 5"; exit 1; }
 
 # Legacy NaN and Entware first: anything that runs a shell needs them when
-# the root shell is Entware's (for example /opt/bin/bash).
-case "$(ls /usr/prog/PROGRAM/kernel/ 2>/dev/null | head -n 1)" in
+# the root shell is Entware's (for example /opt/bin/bash). The running kernel
+# comes from its build banner: after a FlashForge update the package folder
+# can hold the old package too, and its address would be the wrong byte.
+case "$(cat /proc/version 2>/dev/null)" in
+    *"#1 SMP PREEMPT Wed Sep 16 09:24:52 CST 2026"*) kernel=2.0.8 ;;
+    *"#6 SMP PREEMPT Tue Aug 25 10:37:57 CST 2026"*) kernel=2.0.7 ;;
+    *"#156 SMP PREEMPT Mon Jul 20 22:18:57 PDT 2026"*) kernel=2.0.6 ;;
+    *"#126 SMP PREEMPT Mon Oct 28 18:48:28 PDT 2024"*) kernel=2.0.1 ;;
+    *) kernel=$(ls /usr/prog/PROGRAM/kernel/ 2>/dev/null | sort | tail -n 1) ;;
+esac
+case "$kernel" in
     2.0.1|2.0.2|2.0.3|2.0.4|2.0.5|2.0.6) busybox devmem 0x00a130d1 8 1 ;;
     2.0.7) busybox devmem 0x00B330D1 8 1 ;;
     2.0.8) busybox devmem 0x00B030D1 8 1 ;;
