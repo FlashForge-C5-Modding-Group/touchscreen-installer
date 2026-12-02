@@ -108,6 +108,10 @@ if [ ! -x /opt/bin/opkg ] || ! opkg_works; then
     done
 fi
 opkg_works || die "Entware's server (bin.entware.net) didn't deliver opkg after 5 tries; it's probably down for a moment. Run the installer again later"
+# Package scripts need Entware's tools: gcc's postinst writes gcc's specs with
+# "g++ -dumpspecs > .../specs", and with only the system's PATH g++ isn't found,
+# the specs file is left empty and gcc then rejects every option.
+export PATH=/opt/bin:/opt/sbin:$PATH
 
 installed=$(/opt/bin/opkg list-installed 2>/dev/null | cut -d' ' -f1)
 missing=
@@ -209,10 +213,11 @@ fi
 [ -x /opt/bin/git ] || die "Entware git missing"
 [ -x /opt/bin/gcc ] || die "Entware gcc missing"
 
-# A gcc with damaged files (an interrupted install, a bad write) can still print
-# its version yet reject every option, even -Wall and --version ("unrecognized
-# command line option"), and the C helper build fails much later. Compile and
-# link a trivial program now; if that fails, reinstall gcc once.
+# gcc's postinst writes its specs with g++; run without /opt/bin in PATH (as
+# installers before the PATH export above did) it left the specs empty, and gcc rejected
+# every option, even -Wall and --version ("unrecognized command line
+# option"). Compile and link a trivial program now; if that fails, reinstall
+# gcc once, which writes the specs again.
 gcc_works() {
     t=$(mktemp -d "${TMPDIR:-/tmp}/oc-gcc.XXXXXX") || return 1
     printf 'int main(void){return 0;}\n' > "$t/t.c"
