@@ -87,9 +87,18 @@ else
     echo "STAGE Building Kalico's C helper"
     # python-hf's cc/bin/gcc builds hard-float code with Entware's gcc; it
     # only rebuilds when the sources changed.
-    (cd "$KLIPPER/klippy" && PATH="$PYHF/cc/bin:/opt/bin:$PATH" \
-        "$OC/klippy-env/bin/python" -c 'import chelper; chelper.get_ffi()') \
-        || die "c_helper.so build failed; check /opt/bin/gcc"
+    build_chelper() {
+        (cd "$KLIPPER/klippy" && PATH="$PYHF/cc/bin:/opt/bin:$PATH" \
+            "$OC/klippy-env/bin/python" -c 'import chelper; chelper.get_ffi()')
+    }
+    # chelper only compares file times, so a c_helper.so left half-written by
+    # a crashed link ("invalid ELF header") is newer than the sources and is
+    # never rebuilt: delete it and build once more.
+    if ! build_chelper; then
+        echo "STAGE Rebuilding Kalico's C helper from scratch"
+        rm -f "$KLIPPER/klippy/chelper/c_helper.so"
+        build_chelper || die "c_helper.so build failed; check /opt/bin/gcc"
+    fi
 fi
 
 if [ "$KLIPPER" = "$OC/klipper.new" ]; then
