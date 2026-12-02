@@ -480,6 +480,21 @@ backup_folders() {
     BACKUP_TARGET=$target
     stage "Backup complete: $BACKUP_TARGET"
 }
+# Faster storage while installing: the eMMC at 100 MHz instead of FlashForge's
+# 25 MHz (payload/common/emmc_clock.py; it stays until the next boot, where
+# OpenCreator raises it again), and /usr/data and /usr/prog without the
+# stock "sync" mount option, which makes every write of an opkg or pip
+# install wait for the flash. The option comes back when the installer
+# exits, however it exits.
+fast_storage() {
+    [ -z "$DEMO_ROOT" ] || return 0
+    PY=/usr/prog/Python-3.8.2
+    LD_LIBRARY_PATH=$PY/lib:/usr/prog/openssl-1.0.2d/lib:/usr/prog/libffi-3.4.4/lib \
+        "$PY/bin/python3" "$PAYLOAD/common/emmc_clock.py" 2>&1 | sed 's/^/STAGE /' || true
+    trap 'mount -o remount,sync /usr/data; mount -o remount,sync /usr/prog; sync' EXIT
+    mount -o remount,async /usr/data && mount -o remount,async /usr/prog ||
+        warn "cannot remount without sync; installing at the normal speed"
+}
 install_payload() {
     [ -n "$DEMO_ROOT" ] || [ "$(id -u)" -eq 0 ] || die "installation requires root"
     case "$MODE" in soc|tunnel) ;; *) die "invalid install mode" ;; esac
@@ -501,6 +516,7 @@ install_payload() {
     kernel_supported || die "unsupported FlashForge kernel package $KERNEL_PACKAGE (legacy NaN address unknown)"
     space_ok || die "only $(($(usable_kb) / 1024)) MB free on /usr/data; a new install needs $((NEW_INSTALL_MIN_KB / 1024)) MB. Nothing was changed"
     stage "Kernel package $KERNEL_PACKAGE"
+    fast_storage
     scripts=$PAYLOAD/installers/$MODE
     [ -d "$scripts" ] || die "install scripts missing: $scripts"
     found=0
@@ -671,6 +687,7 @@ reconfigure() {
     [ -f "$INSTALL_STATE" ] || die "no OpenCreator install record; use Recovery instead"
     detect_model || die "unsupported or undetected printer model"
     kernel_supported || die "unsupported FlashForge kernel package $KERNEL_PACKAGE"
+    fast_storage
     old_mode=$(state_value mode)
     old_web=$(state_value web_ui)
     old_touch=$(state_value touchscreen)

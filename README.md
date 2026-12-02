@@ -207,6 +207,22 @@ and LoopScript's `01-fixnan.sh` writes nothing. `OC_KERNEL_PACKAGE` overrides
 the detected package; demo installs default to 2.0.7. In the SDL demo,
 `OC_DEMO_OLD_KERNEL=1` previews the refusal page.
 
+## Storage speed while installing
+
+FlashForge's kernels run the eMMC at 25 MHz (HS200, 8 bits): their device
+tree caps the host there. Before the install steps, `common/emmc_clock.py`
+raises that cap in RAM (`mmc_host.f_max`, found by its value next to the
+`caps`/`caps2` words in `/sys/kernel/debug/mmc0`, changed only when it's
+found exactly once) and sets 100 MHz through debugfs. A read of the read-only
+root filesystem has to give the same data before and after, or it goes back
+to 25 MHz. On a Creator 5 Pro (kernel 2.0.7) reads went from 22 to 41 MB/s.
+OpenCreator's boot does the same (`startup/scripts/09-emmc-clock.sh`).
+
+`/usr/data` and `/usr/prog` are also remounted without the stock `sync`
+option during the install, so opkg and pip don't wait for the flash on every
+write. It's put back, followed by a `sync`, when the installer exits, also
+after an error.
+
 ## Other features
 
 - **Preflight warnings**: `check` warns about less than 256 MB free on
