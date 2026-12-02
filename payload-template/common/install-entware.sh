@@ -198,6 +198,26 @@ fi
 [ -x /opt/bin/git ] || die "Entware git missing"
 [ -x /opt/bin/gcc ] || die "Entware gcc missing"
 
+# A gcc with damaged files (an interrupted install, a bad write) can still print
+# its version yet reject every option, even -Wall and --version ("unrecognized
+# command line option"), and the C helper build fails much later. Compile and
+# link a trivial program now; if that fails, reinstall gcc once.
+gcc_works() {
+    t=$(mktemp -d "${TMPDIR:-/tmp}/oc-gcc.XXXXXX") || return 1
+    printf 'int main(void){return 0;}\n' > "$t/t.c"
+    /opt/bin/gcc -Wall -O2 -o "$t/t" "$t/t.c" > "$t/log" 2>&1
+    rc=$?
+    [ "$rc" -eq 0 ] || head -n 5 "$t/log" | sed 's/^/STAGE   /'
+    rm -rf "$t"
+    return "$rc"
+}
+if ! gcc_works; then
+    echo "STAGE Entware's gcc can't compile; reinstalling it"
+    oc_run_staged /opt/bin/opkg install --force-reinstall gcc || die "cannot reinstall gcc"
+    gcc_works || die "Entware's gcc still can't compile after reinstalling it"
+    echo "STAGE gcc reinstalled and working"
+fi
+
 grep -q '/opt/bin' /etc/profile 2>/dev/null ||
     echo 'export PATH=/opt/bin:/opt/sbin:$PATH' >> /etc/profile
 sync
