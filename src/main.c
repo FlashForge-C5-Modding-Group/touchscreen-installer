@@ -371,19 +371,6 @@ static void start_action(const char *action)
     }
 }
 
-static void request_reboot(void)
-{
-#ifdef OC_DEMO
-    set_status("Demo mode: reboot skipped");
-#else
-    set_status("Rebooting...");
-    lv_refr_now(NULL);
-    sync();
-    execl("/sbin/reboot", "reboot", (char *)NULL);
-    set_status_error("Automatic reboot failed; reboot manually");
-#endif
-}
-
 /* Ends the installer; runFirmwareExe.sh then lets the normal boot carry on
  * into whatever is installed. Not while an install is running. */
 static void quit_installer(void)
@@ -519,8 +506,7 @@ static void action_button(lv_event_t *event)
     else if (strcmp(action, "restore") == 0) { demo_root = NULL; start_action("restore"); }
     else if (strcmp(action, "restart") == 0) {
         demo_root = NULL; show_page(PAGE_CHECK); start_action("check");
-    } else if (strcmp(action, "reboot") == 0) request_reboot();
-    else if (strcmp(action, "log-open") == 0) {
+    } else if (strcmp(action, "log-open") == 0) {
         lv_obj_clear_flag(log_panel, LV_OBJ_FLAG_HIDDEN);
         refresh_log_view();
     } else if (strcmp(action, "log-close") == 0) {
@@ -1165,15 +1151,18 @@ static void show_page(enum page next)
         }
         if (restoring) {
             set_title(next, "Restore complete");
-            lv_label_set_text(body_label, "The backed-up folders are back in place. Reboot to start the restored stack.");
+            lv_label_set_text(body_label, "The backed-up folders are back in place. Unplug the installer "
+                              "USB drive, then turn the printer off and on with its power switch to "
+                              "start the restored stack.");
         } else if (rolling_back) {
             set_title(next, "Rolled back to stock");
             lv_label_set_text(body_label, full_rollback
                 ? "FlashForge's firmwareExe, boot logo and MCU firmware are in place. Unplug the "
-                  "installer USB drive and reboot: the stock firmware flashes the MCUs first, "
-                  "which takes a few minutes. Do not power off while it does."
-                : "FlashForge's firmwareExe is back. Unplug the installer "
-                  "USB drive and reboot to start the stock firmware.");
+                  "installer USB drive, then turn the printer off and on with its power switch: "
+                  "the stock firmware flashes the MCUs first, which takes a few minutes. Do not "
+                  "power off while it does."
+                : "FlashForge's firmwareExe is back. Unplug the installer USB drive, then turn "
+                  "the printer off and on with its power switch to start the stock firmware.");
         } else {
             set_title(next, demo_root ? "Demo install complete"
                             : reconfiguring ? "Changes applied" : "Installation complete");
@@ -1181,13 +1170,15 @@ static void show_page(enum page next)
                 ? "Nothing on the real system was touched. Inspect the files it would "
                   "have written at " OC_DEMO_INSTALL_ROOT "."
                 : reconfiguring
-                ? "Reboot to start with the new settings, and unplug the installer USB drive."
-                : "Reboot to start OpenCreator. Unplug the installer USB drive once you're "
-                  "done -- leaving it plugged in risks it being picked up again on the next boot.");
+                ? "Unplug the installer USB drive, then turn the printer off and on with its "
+                  "power switch to start with the new settings."
+                : "Unplug the installer USB drive, then turn the printer off and on with its "
+                  "power switch to start OpenCreator. Unplug the drive first: left plugged in, "
+                  "it would be picked up again on the next start.");
             if (strcmp(mode, "tunnel") == 0 && strcmp(touchscreen, "yes") == 0) {
                 lv_label_set_text_static(notice_label,
                     "Touchscreen: edit /usr/data/grumpyscreen/grumpyscreen.cfg and set "
-                    "host under [moonraker] to your SBC's IP address, then reboot. "
+                    "host under [moonraker] to your SBC's IP address, then power cycle the printer. "
                     "Until then the screen can't reach Klipper.");
                 lv_obj_clear_flag(notice_label, LV_OBJ_FLAG_HIDDEN);
             } else if (strcmp(mode, "tunnel") == 0 && strcmp(touchscreen, "helix") == 0) {
@@ -1197,7 +1188,6 @@ static void show_page(enum page next)
                 lv_obj_clear_flag(notice_label, LV_OBJ_FLAG_HIDDEN);
             }
         }
-        if (!demo_root) add_button(LV_SYMBOL_POWER "  Reboot now", "reboot");
         break;
     case PAGE_ERROR:
         set_title(next, restoring ? "Restore stopped"

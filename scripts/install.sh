@@ -649,7 +649,7 @@ restore_backup() {
     [ -x "$DEMO_ROOT/usr/prog/app_startup.sh" ] || chmod 777 "$DEMO_ROOT/usr/prog/app_startup.sh"
     sync
     trap - EXIT
-    stage "Restore complete; reboot to start the restored stack"
+    stage "Restore complete; unplug the USB drive and power cycle the printer to start the restored stack"
 }
 
 write_state() {
@@ -774,7 +774,7 @@ reconfigure() {
         die "critical boot script missing or not executable after configuration"
     write_state
     progress "$total" "$total"
-    stage "Changes applied; reboot to start with them"
+    stage "Changes applied; unplug the USB drive and power cycle the printer to start with them"
 }
 
 # Rollback to stock: only FlashForge's firmwareExe goes back. Everything
@@ -819,7 +819,7 @@ rollback_stock() {
     remove_early_hook
     sync
     progress 2 2
-    stage "Rolled back to stock; reboot to start FlashForge's firmware"
+    stage "Rolled back to stock; unplug the USB drive and power cycle the printer to start FlashForge's firmware"
 }
 
 # Full stock rollback: nothing from backups. FlashForge's firmwareExe and
