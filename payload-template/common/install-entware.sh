@@ -234,6 +234,30 @@ if ! gcc_works; then
     echo "STAGE gcc reinstalled and working"
 fi
 
+# install.sh's entware_ok runs --version on these and, if one fails, drops
+# /opt/bin from PATH for every later step (no git, no gcc) although nothing
+# above found a missing file or library. Same check here: reinstall the
+# package that owns a failing tool; a failing file no package owns is moved
+# aside so the system's tool is used instead.
+tool_fails() { [ -e "/opt/bin/$1" ] && ! "/opt/bin/$1" --version >/dev/null 2>&1; }
+for tool in tar grep find xz curl; do
+    tool_fails "$tool" || continue
+    owner=$(grep -l -e "^/opt/bin/$tool\$" -e "^/opt/bin/$tool	" "$INFO"/*.list 2>/dev/null |
+        head -n 1)
+    if [ -n "$owner" ]; then
+        owner=$(basename "$owner" .list)
+        echo "WARN Entware's $tool doesn't run; reinstalling $owner"
+        /opt/bin/opkg update || die "opkg update failed"
+        repair_package_list
+        oc_run_staged /opt/bin/opkg install --force-reinstall "$owner" ||
+            die "cannot reinstall Entware's $owner"
+        tool_fails "$tool" && die "Entware's $tool still doesn't run after reinstalling $owner"
+    else
+        echo "WARN /opt/bin/$tool doesn't run and no Entware package owns it; moved to /opt/bin/$tool.broken"
+        mv -f "/opt/bin/$tool" "/opt/bin/$tool.broken" || die "cannot move /opt/bin/$tool aside"
+    fi
+done
+
 grep -q '/opt/bin' /etc/profile 2>/dev/null ||
     echo 'export PATH=/opt/bin:/opt/sbin:$PATH' >> /etc/profile
 sync
