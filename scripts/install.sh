@@ -561,6 +561,9 @@ install_payload() {
             OC_KERNEL_PACKAGE="$KERNEL_PACKAGE" OC_NAN_ADDR="$NAN_ADDR" \
             OC_BACKUP="$BACKUP_TARGET" OC_UPDATE="$UPDATE" OC_KEEP_WEB="$UPDATE" \
             /bin/sh "$script" || { ensure_app_startup; die "failed: ${script##*/}"; }
+        # The Entware step may just have installed or repaired it: on a new
+        # printer /opt/bin didn't exist when install.sh started
+        use_entware
         # Remember activation even if a later step loses the launcher source.
         if [ "$STARTUP_RECOVERY_MODE" = auto ] &&
             cmp -s "$DEMO_ROOT/usr/prog/PROGRAM/software/firmwareExe" \

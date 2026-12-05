@@ -81,4 +81,20 @@ if printf '%s\n' "$out" | grep -q '^ERROR'; then fail "working Entware: $(printf
 if printf '%s\n' "$out" | grep -q '^WARN Entware'; then fail "working Entware reported broken"; fi
 [ -f "$TEST_DIR/working/used" ] || fail "the backup didn't use a working Entware's tar"
 
+# A brand-new printer: no Entware when install.sh starts. The first step
+# installs it, and the next step must find its git on PATH.
+new_root fresh_root
+FRESH=$TEST_DIR/fresh
+cat > "$PAYLOAD/installers/soc/01-step.sh" <<EOF
+#!/bin/sh
+mkdir -p "$FRESH/bin" "$FRESH/sbin"
+printf '#!/bin/sh\nexit 0\n' > "$FRESH/bin/opkg"
+printf '#!/bin/sh\ntouch "$FRESH/git-ran"\n' > "$FRESH/bin/git"
+chmod 755 "$FRESH/bin/opkg" "$FRESH/bin/git"
+EOF
+printf '#!/bin/sh\ngit clone x y\n' > "$PAYLOAD/installers/soc/02-step.sh"
+out=$(install "$FRESH")
+if printf '%s\n' "$out" | grep -q '^ERROR'; then fail "fresh printer: $(printf '%s\n' "$out" | grep '^ERROR' | head -n 1)"; fi
+[ -f "$FRESH/git-ran" ] || fail "fresh printer: the step after Entware's didn't find its git"
+
 printf 'test_broken_entware passed\n'
