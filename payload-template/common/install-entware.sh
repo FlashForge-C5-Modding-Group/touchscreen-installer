@@ -12,6 +12,12 @@ DEMO_ROOT=${OC_DEMO_ROOT:-}
 OPT_STORE=$DEMO_ROOT/usr/data/bin/opt
 ENTWARE=http://bin.entware.net/mipselsf-k3.4
 PACKAGES="git git-http curl ca-bundle gcc tar xz openssh-sftp-server"
+# Offline fallback when the feed is unreachable (oc_fallback_install).
+ENTWARE_FALLBACK_URL="https://github.com/FlashForge-C5-Modding-Group/entware-packages/releases/latest/download/packages.zip"
+ENTWARE_FALLBACK_URL_ALT="http://github.com/FlashForge-C5-Modding-Group/entware-packages/releases/latest/download/packages.zip"
+ENTWARE_FALLBACK_URL_BOOT="https://github.com/FlashForge-C5-Modding-Group/entware-packages/releases/latest/download/entware.zip"
+ENTWARE_FALLBACK_URL_BOOT_ALT="http://github.com/FlashForge-C5-Modding-Group/entware-packages/releases/latest/download/entware.zip"
+PAYLOAD_DIR=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 # SoC: Python (and its libraries) come from python-hf, which is hard-float.
 case "$OC_MODE" in
 tunnel)
@@ -107,7 +113,27 @@ if [ ! -x /opt/bin/opkg ] || ! opkg_works; then
         fi
     done
 fi
-opkg_works || die "Entware's server (bin.entware.net) didn't deliver opkg after 5 tries; it's probably down for a moment. Run the installer again later"
+opkg_works || {
+    # Feed dead after 5 tries: try the entware-packages snapshot
+    # (generic.sh + a Packages.gz copy from the same day), then give up.
+    dir=${TMPDIR:-/tmp}/oc-entware-boot.$$
+    rm -rf "$dir"; mkdir -p "$dir"
+    echo "WARN Falling back to the entware-packages bootstrap snapshot"
+    if oc_download "$ENTWARE_FALLBACK_URL_BOOT" "$dir/entware.zip" ||
+        oc_download "$ENTWARE_FALLBACK_URL_BOOT_ALT" "$dir/entware.zip"; then
+        { unzip -q "$dir/entware.zip" -d "$dir" 2>/dev/null ||
+          python3 - "$dir/entware.zip" "$dir" <<'EOF'
+import sys, zipfile
+zipfile.ZipFile(sys.argv[1]).extractall(sys.argv[2])
+EOF
+        } && echo "STAGE Installing Entware from the snapshot" &&
+            wget -O - "file://$dir/generic.sh" 2>/dev/null |
+            PATH=/usr/sbin:/usr/bin:/sbin:/bin sh ||
+            (cd "$dir" && PATH=/usr/sbin:/usr/bin:/sbin:/bin sh generic.sh)
+    fi
+    rm -rf "$dir"
+    opkg_works || die "Entware's server (bin.entware.net) didn't deliver opkg and the snapshot bootstrap failed; check the printer's internet and run the installer again later"
+}
 # Package scripts need Entware's tools: gcc's postinst writes gcc's specs with
 # "g++ -dumpspecs > .../specs", and with only the system's PATH g++ isn't found,
 # the specs file is left empty and gcc then rejects every option.
@@ -118,13 +144,55 @@ missing=
 for package in $PACKAGES; do
     printf '%s\n' "$installed" | grep -qx "$package" || missing="$missing $package"
 done
+# oc_fallback_install PACKAGES...
+# Last resort when bin.entware.net is unreachable (or opkg update can't fix
+# the list): install the needed .ipk files from the entware-packages
+# snapshot release (https://github.com/FlashForge-C5-Modding-Group/entware-packages),
+# which is on GitHub and usually reachable when the Entware feed is not.
+# Requires opkg itself to work (Entware installed); installing Entware's
+# bootstrap has its own fallback below (entware.zip, oc_entware_fallback).
+oc_fallback_install() {
+    need=
+    for package in "$@"; do
+        # Only what the snapshot carries; anything else must come from the feed.
+        grep -qx "$package" "$PAYLOAD_DIR/entware-package-list" || continue
+        installed=$(/opt/bin/opkg list-installed 2>/dev/null | cut -d' ' -f1)
+        printf '%s\n' "$installed" | grep -qx "$package" || need="$need $package"
+    done
+    [ -n "$need" ] || return 0
+    echo "WARN Falling back to the entware-packages snapshot for:$need"
+    dir=${TMPDIR:-/tmp}/oc-entware-fallback.$$
+    rm -rf "$dir"; mkdir -p "$dir"
+    oc_download "$ENTWARE_FALLBACK_URL" "$dir/packages.zip" ||
+        oc_download "$ENTWARE_FALLBACK_URL_ALT" "$dir/packages.zip" || {
+        rm -rf "$dir"; return 1; }
+    { unzip -q "$dir/packages.zip" -d "$dir" 2>/dev/null ||
+      python3 - "$dir/packages.zip" "$dir" <<'EOF'
+import sys, zipfile
+zipfile.ZipFile(sys.argv[1]).extractall(sys.argv[2])
+EOF
+    } || { rm -rf "$dir"; return 1; }
+    rc=0
+    # shellcheck disable=SC2086
+    oc_run_staged /opt/bin/opkg install --force-reinstall "$dir"/[a-z]*.ipk || rc=$?
+    rm -rf "$dir"
+    [ "$rc" -eq 0 ] || return "$rc"
+    for package in $need; do
+        /opt/bin/opkg list-installed 2>/dev/null | cut -d' ' -f1 | grep -qx "$package" ||
+            { echo "WARN snapshot install did not provide $package"; return 1; }
+    done
+    echo "STAGE Entware packages installed from the snapshot"
+}
+
 if [ -n "$missing" ]; then
     echo "STAGE Updating Entware package lists"
-    /opt/bin/opkg update || die "opkg update failed"
+    /opt/bin/opkg update || true
     repair_package_list
     echo "STAGE Installing Entware packages:$missing (this takes a while)"
     # shellcheck disable=SC2086
-    oc_run_staged /opt/bin/opkg install $missing || die "opkg install failed"
+    oc_run_staged /opt/bin/opkg install $missing ||
+        oc_fallback_install $missing ||
+        die "opkg install failed (online and offline)"
 else
     echo "STAGE All Entware packages already installed"
 fi
