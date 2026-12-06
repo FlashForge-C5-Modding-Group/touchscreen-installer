@@ -113,6 +113,27 @@ if [ ! -x /opt/bin/opkg ] || ! opkg_works; then
         fi
     done
 fi
+# oc_unzip ZIP DEST
+# busybox unzip handles the zip if DEST exists (it won't create it), else
+# unzip; the last resort on a stock printer (before Entware brings python-hf)
+# is stock's own Python 3.8, which needs its OpenSSL 1.0 libraries on
+# LD_LIBRARY_PATH to import anything.
+oc_unzip() {
+    local zip=$1 dest=$2
+    mkdir -p "$dest"
+    busybox unzip -q -o "$zip" -d "$dest" 2>/dev/null && return 0
+    unzip -q -o "$zip" -d "$dest" 2>/dev/null && return 0
+    LD_LIBRARY_PATH=/usr/prog/Python-3.8.2/lib:/usr/prog/openssl-1.0.2d/lib:/usr/prog/libffi-3.4.4/lib \
+        /usr/prog/Python-3.8.2/bin/python3 - "$zip" "$dest" <<'EOF'
+import sys, zipfile
+zipfile.ZipFile(sys.argv[1]).extractall(sys.argv[2])
+EOF
+}
+
+# oc_fallback_install PACKAGES...
+# Last resort when bin.entware.net is unreachable (or opkg update can't fix
+# the list): install the needed .ipk files from the entware-packages
+
 opkg_works || {
     # Feed dead after 5 tries: try the entware-packages snapshot
     # (generic.sh + a Packages.gz copy from the same day), then give up.
@@ -121,14 +142,8 @@ opkg_works || {
     echo "WARN Falling back to the entware-packages bootstrap snapshot"
     if oc_download "$ENTWARE_FALLBACK_URL_BOOT" "$dir/entware.zip" ||
         oc_download "$ENTWARE_FALLBACK_URL_BOOT_ALT" "$dir/entware.zip"; then
-        { unzip -q "$dir/entware.zip" -d "$dir" 2>/dev/null ||
-          python3 - "$dir/entware.zip" "$dir" <<'EOF'
-import sys, zipfile
-zipfile.ZipFile(sys.argv[1]).extractall(sys.argv[2])
-EOF
-        } && echo "STAGE Installing Entware from the snapshot" &&
-            wget -O - "file://$dir/generic.sh" 2>/dev/null |
-            PATH=/usr/sbin:/usr/bin:/sbin:/bin sh ||
+        oc_unzip "$dir/entware.zip" "$dir" &&
+            echo "STAGE Installing Entware from the snapshot" &&
             (cd "$dir" && PATH=/usr/sbin:/usr/bin:/sbin:/bin sh generic.sh)
     fi
     rm -rf "$dir"
@@ -149,8 +164,8 @@ done
 # the list): install the needed .ipk files from the entware-packages
 # snapshot release (https://github.com/FlashForge-C5-Modding-Group/entware-packages),
 # which is on GitHub and usually reachable when the Entware feed is not.
-# Requires opkg itself to work (Entware installed); installing Entware's
-# bootstrap has its own fallback below (entware.zip, oc_entware_fallback).
+# Requires opkg itself to work (Entware installed); the bootstrap fallback
+# above covers a printer without a working opkg (entware.zip).
 oc_fallback_install() {
     need=
     for package in "$@"; do
@@ -166,12 +181,7 @@ oc_fallback_install() {
     oc_download "$ENTWARE_FALLBACK_URL" "$dir/packages.zip" ||
         oc_download "$ENTWARE_FALLBACK_URL_ALT" "$dir/packages.zip" || {
         rm -rf "$dir"; return 1; }
-    { unzip -q "$dir/packages.zip" -d "$dir" 2>/dev/null ||
-      python3 - "$dir/packages.zip" "$dir" <<'EOF'
-import sys, zipfile
-zipfile.ZipFile(sys.argv[1]).extractall(sys.argv[2])
-EOF
-    } || { rm -rf "$dir"; return 1; }
+    oc_unzip "$dir/packages.zip" "$dir" || { rm -rf "$dir"; return 1; }
     rc=0
     # shellcheck disable=SC2086
     oc_run_staged /opt/bin/opkg install --force-reinstall "$dir"/[a-z]*.ipk || rc=$?

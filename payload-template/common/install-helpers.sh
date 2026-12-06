@@ -133,10 +133,16 @@ oc_github_latest_asset_url() {
 }
 
 # oc_download URL DEST
+# curl if Entware provides a working one, else the system's wget (always
+# there; the printer has no other HTTP client before Entware installs).
 oc_download() {
     local url=$1 dest=$2
     mkdir -p "$(dirname "$dest")"
-    curl -fsSL -o "$dest" "$url"
+    if /opt/bin/curl --version >/dev/null 2>&1; then
+        curl -fsSL -o "$dest" "$url"
+    else
+        wget -q -O "$dest" "$url"
+    fi
 }
 
 # oc_run_staged CMD [ARGS...]

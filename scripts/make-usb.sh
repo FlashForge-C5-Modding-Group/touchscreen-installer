@@ -24,6 +24,8 @@ for pkg in ${MCU_PACKAGE:-}; do
 done
 # The printer's busybox sh cannot run CRLF scripts.
 find "$OUT" -name '*.sh' -exec sed -i 's/\r$//' {} +
+# Same for data files the scripts grep (the entware package list).
+sed -i 's/\r$//' "$OUT/opencreator/payload/common/entware-package-list.txt" 2>/dev/null || true
 
 echo "USB files in $OUT:"
 (cd "$OUT" && find . -type f | sort)

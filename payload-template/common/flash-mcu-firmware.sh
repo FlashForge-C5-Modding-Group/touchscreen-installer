@@ -48,6 +48,25 @@ fi
 # Like the stock USB update, only a package named for this model is used:
 # Creator5Pro-*.tgz on a Creator 5 Pro, Creator5-*.tgz on a Creator 5.
 : "${OC_MACHINE:?}"
+
+# No package on the drive: download it from the newest OpenCreator release,
+# whose OpenCreator-Beta-*.zip carries the same
+# "$OC_MACHINE-kalico-all-mcus.tgz" (+ .sha256 / .manifest.json) that is
+# zipped here. Needs only wget (always present on the printer); GitHub
+# redirects to its object store and curl -L / busybox wget both follow it.
+# Also covers a sidecar-only drive: sidecars alone don't match *.tgz.
+MCU_RELEASE_URL=${OC_MCU_RELEASE_URL:-https://github.com/FlashForge-C5-Modding-Group/OpenCreator/releases/latest/download}
+if [ -z "$(ls "$FW_DIR"/"$OC_MACHINE"-*.tgz 2>/dev/null)" ]; then
+    echo "STAGE No $OC_MACHINE MCU package on the drive; downloading it from the OpenCreator release"
+    base=$FW_DIR/$OC_MACHINE-kalico-all-mcus-release.tgz
+    oc_download "$MCU_RELEASE_URL/$OC_MACHINE-kalico-all-mcus.tgz" "$base" &&
+        oc_download "$MCU_RELEASE_URL/$OC_MACHINE-kalico-all-mcus.tgz.sha256" "$base.sha256" &&
+        oc_download "$MCU_RELEASE_URL/$OC_MACHINE-kalico-all-mcus.tgz.manifest.json" "$base.manifest.json" || {
+        rm -f "$base"*
+        die "cannot download the $OC_MACHINE MCU package from $MCU_RELEASE_URL"
+    }
+fi
+
 # With several, the newest build (build_timestamp_utc in its manifest) wins.
 PKG=$(for pkg in "$FW_DIR/$OC_MACHINE"-*.tgz; do
     [ -f "$pkg" ] || continue
@@ -100,8 +119,8 @@ elif [ "$actual" != "$expected" ]; then
     echo "ERROR got      $actual (again: $again), $size bytes"
     # Lets the installer offer "Flash anyway"
     echo "MCUFORCE"
-    [ "$again" = "$actual" ] || die "checksum mismatch for $PKG_NAME: the USB drive gave different data on each read; try another drive"
-    die "checksum mismatch for $PKG_NAME: the file on the USB drive is damaged; extract the release zip to the drive again"
+    [ "$again" = "$actual" ] || die "checksum mismatch for $PKG_NAME: the download gave different data on each read; run the installer again"
+    die "checksum mismatch for $PKG_NAME: the file is damaged; delete it from the drive (mcu-firmware/) and run the installer again"
 fi
 
 COMMIT=$(sed -n 's/.*"commit": *"\([0-9a-f]\{7,40\}\)".*/\1/p' "$MANIFEST" | head -n 1)
