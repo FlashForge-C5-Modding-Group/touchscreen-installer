@@ -70,49 +70,37 @@ oc_set_clock || true
 echo "STAGE Enabling legacy NaN"
 busybox devmem "$OC_NAN_ADDR" 8 1
 
-# Installed means opkg runs, not that the file is there: a half-extracted,
-# damaged or wrong-architecture Entware has /opt/bin/opkg but can't run it,
-# and would otherwise fail every later opkg call. Such an install is moved
-# aside (kept, not deleted) and Entware is installed again.
+# Always start from a completely clean Entware tree. A half-extracted,
+# damaged or wrong-architecture previous install (an /opt/bin/opkg that
+# can't run) broke package postinsts later on (curl and git-http died right
+# after "Configuring"), and the old move-aside-and-reinstall path kept the
+# damaged tree's leftovers. Entware is stored in $OPT_STORE and bind-mounted
+# at /opt; unmount first so rm cannot operate on the mounted view or an
+# unexpected filesystem.
+echo "STAGE Removing any existing Entware installation"
+if grep -q ' /opt ' /proc/mounts; then
+    umount /opt 2>/dev/null || umount -l /opt 2>/dev/null ||
+        die "cannot unmount /opt; refusing to remove Entware while it is mounted"
+fi
+grep -q ' /opt ' /proc/mounts &&
+    die "/opt is still mounted; refusing to remove Entware"
+
+rm -rf "$OPT_STORE" "$OPT_STORE.broken" ||
+    die "cannot remove the existing Entware directories"
+mkdir -p "$OPT_STORE" || die "cannot create a clean Entware directory"
+mount --bind "$OPT_STORE" /opt ||
+    die "cannot bind-mount $OPT_STORE on /opt"
+
+# Confirm /opt is mounted before beginning the installation.
+grep -q ' /opt ' /proc/mounts ||
+    die "the clean Entware directory was not mounted at /opt"
+
+# opkg is checked after the clean install below; there is intentionally no
+# reuse or repair path for a previous Entware installation.
 opkg_works() {
     /opt/bin/opkg print-architecture >/dev/null 2>&1 &&
         /opt/bin/opkg list-installed >/dev/null 2>&1
 }
-if [ -x /opt/bin/opkg ] && opkg_works; then
-    echo "STAGE Entware already installed"
-else
-    if [ -e /opt/bin ]; then
-        echo "WARN Entware on /opt doesn't work (opkg can't run: half-installed, damaged or the wrong architecture); installing it again"
-        if grep -q ' /opt ' /proc/mounts; then
-            umount /opt 2>/dev/null || umount -l /opt || die "cannot unmount the broken Entware on /opt"
-        fi
-        if [ -d "$OPT_STORE" ]; then
-            rm -rf "$OPT_STORE.broken"
-            mv "$OPT_STORE" "$OPT_STORE.broken" || die "cannot move the broken Entware aside"
-            echo "STAGE The broken Entware is kept in $OPT_STORE.broken; delete it once everything works"
-        fi
-    fi
-    mkdir -p "$OPT_STORE"
-    grep -q ' /opt ' /proc/mounts || mount --bind "$OPT_STORE" /opt \
-        || die "cannot bind-mount $OPT_STORE on /opt"
-fi
-if [ ! -x /opt/bin/opkg ] || ! opkg_works; then
-    # bin.entware.net sometimes answers 503 (busy) for opkg itself; Entware's
-    # generic.sh then carries on without it and still says Congratulations.
-    # Try again a few times before giving up.
-    for wait in 0 15 30 60 120; do
-        if [ "$wait" -gt 0 ]; then
-            echo "WARN Entware's server didn't deliver opkg; trying again in ${wait}s"
-            sleep "$wait"
-        fi
-        echo "STAGE Installing Entware"
-        # With the system's tools: a leftover /opt/bin/wget or tar must not run it
-        wget -O - "$ENTWARE/installer/generic.sh" | PATH=/usr/sbin:/usr/bin:/sbin:/bin sh || true
-        if opkg_works; then
-            break
-        fi
-    done
-fi
 # oc_unzip ZIP DEST
 # busybox unzip handles the zip if DEST exists (it won't create it), else
 # unzip; the last resort on a stock printer (before Entware brings python-hf)
@@ -130,6 +118,23 @@ zipfile.ZipFile(sys.argv[1]).extractall(sys.argv[2])
 EOF
 }
 
+if [ ! -x /opt/bin/opkg ] || ! opkg_works; then
+    # bin.entware.net sometimes answers 503 (busy) for opkg itself; Entware's
+    # generic.sh then carries on without it and still says Congratulations.
+    # Try again a few times before giving up.
+    for wait in 0 15 30 60 120; do
+        if [ "$wait" -gt 0 ]; then
+            echo "WARN Entware's server didn't deliver opkg; trying again in ${wait}s"
+            sleep "$wait"
+        fi
+        echo "STAGE Installing Entware"
+        # With the system's tools: a leftover /opt/bin/wget or tar must not run it
+        wget -O - "$ENTWARE/installer/generic.sh" | PATH=/usr/sbin:/usr/bin:/sbin:/bin sh || true
+        if opkg_works; then
+            break
+        fi
+    done
+fi
 # oc_fallback_install PACKAGES...
 # Last resort when bin.entware.net is unreachable (or opkg update can't fix
 # the list): install the needed .ipk files from the entware-packages
