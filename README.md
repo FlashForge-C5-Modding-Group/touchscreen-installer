@@ -225,7 +225,7 @@ after an error.
 
 ## Bigger eMMC (expand `/usr/data`)
 
-Newer Creator 5 units (the 256 MB ones) have a 64 GB eMMC, but FlashForge's
+Some Creator 5 units (the 256 MB ones seen so far) have a 64 GB eMMC, but FlashForge's
 image carries the partition table made for its 8 GB eMMC, so the rest is
 unallocated. At the end of an install or Update Configs, `emmc_offer` checks for
 an eMMC over 8 GB whose `userdata` partition (`/usr/data`, the last one) can grow,
@@ -248,9 +248,11 @@ and removes itself. On a stock 8 GB eMMC nothing is offered.
   `/usr/data` or the backup drive (`OC_MIN_FREE_KB` overrides the threshold),
   a missing or read-only backup destination, and missing installer scripts.
 - **256 MB units**: `check` prints `MEMORY <MB>` and, under 384 MB, `NOHELIX`:
-  HelixScreen isn't offered there, and an install or update that asks for it
-  (an earlier install's record) installs GrumpyScreen instead. `OC_MEM_KB`
-  overrides the detected `MemTotal`.
+  HelixScreen is labelled *not recommended*, and its warning page says it may
+  freeze the printer or stop a print with an MCU shutdown and isn't supported
+  there, with a countdown before *Install anyway*. If the user insists, it's
+  installed; `install.sh` notes it in the log. `OC_MEM_KB` overrides the
+  detected `MemTotal`.
 - **Backups**: each folder is compressed while it's written to the USB drive
   (no uncompressed copy has to fit there). A drive that fills up stops the
   install with how much space it had, and leaves no half-written archive.
@@ -320,7 +322,7 @@ Lines written by `scripts/install.sh` and payload scripts:
 | `MODEL machine pid`    | Detected printer model                     |
 | `KERNEL OK/MISMATCH package` | Whether the kernel package is supported |
 | `BACKUP path`          | Enables Restore backup                     |
-| `NOHELIX`              | Under 384 MB of RAM: no HelixScreen choice |
+| `NOHELIX`              | Under 384 MB of RAM: HelixScreen warned against |
 | `EMMC disk free`       | Bigger eMMC with unallocated GB: ask to expand |
 | `EMMCREBOOT`           | Expansion finishes at the next start       |
 

@@ -353,9 +353,10 @@ reverted_to_stock() {
         { [ -f "$INSTALL_STATE" ] || [ -f "$INSTALL_STATE.rolled-back" ] ||
           [ -f "$STATE_DIR/firmwareExe.stock" ]; }
 }
-# Creator 5 units ship with 512 MB or, newer ones, 256 MB (MemTotal about 470 MB
+# Some Creator 5 units have 512 MB, some 256 MB (MemTotal about 470 MB
 # or 225 MB). HelixScreen needs about 60 MB more than GrumpyScreen, which a
-# 256 MB unit running Klipper and Moonraker doesn't have, so it is 512 MB only.
+# 256 MB unit running Klipper and Moonraker can barely spare: the app warns
+# (NOHELIX) and asks again, but installs it when the user insists.
 HELIX_MIN_KB=393216
 mem_kb() {
     [ -z "${OC_MEM_KB:-}" ] || { echo "$OC_MEM_KB"; return; }
@@ -365,15 +366,14 @@ helix_ok() {
     kb=$(mem_kb)
     [ -z "$kb" ] || [ "$kb" -ge "$HELIX_MIN_KB" ]
 }
-# HelixScreen asked for on a 256 MB unit (a choice, or the record of an
-# earlier install): GrumpyScreen instead.
+# HelixScreen on a 256 MB unit: allowed (the app warned and the user insisted,
+# or an earlier install recorded it), but noted in the log.
 gate_helix() {
     if [ "$TOUCHSCREEN" = helix ] && ! helix_ok; then
-        warn "HelixScreen needs a 512 MB Creator 5; this one has $(($(mem_kb) / 1024)) MB. Installing GrumpyScreen instead."
-        TOUCHSCREEN=yes
+        warn "HelixScreen on a $(($(mem_kb) / 1024)) MB printer: not recommended; it may run the printer out of memory."
     fi
 }
-# A bigger eMMC than stock (newer 256 MB units have 64 GB) still carries the
+# A bigger eMMC than stock (the 256 MB units seen so far have 64 GB) still carries the
 # stock partition table, made for FlashForge's 8 GB eMMC: the rest is
 # unallocated. At the end of an install, EMMC <disk GB> <unallocated GB> tells
 # the app, which asks; "emmc-expand" then grows /usr/data (userdata, the last

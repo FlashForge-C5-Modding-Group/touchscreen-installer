@@ -1054,34 +1054,44 @@ static void show_page(enum page next)
         set_title(next, "Install touchscreen UI?");
         lv_label_set_text(body_label, strcmp(mode, "soc") == 0
             ? (no_helix
-               ? "GrumpyScreen runs on the printer's screen for on-printer control. "
-                 "HelixScreen needs a 512 MB Creator 5; this printer has 256 MB."
+               ? "GrumpyScreen is recommended for on-printer control. This printer has "
+                 "256 MB of RAM: HelixScreen is meant for 512 MB printers."
                : "GrumpyScreen is recommended for on-printer control. HelixScreen also "
                  "runs, with limited support.")
             : (no_helix
                ? "GrumpyScreen runs on the printer's screen and controls Klipper on your SBC. "
                  "After installing, point its config in /usr/data/grumpyscreen/ at the SBC. "
-                 "HelixScreen needs a 512 MB Creator 5; this printer has 256 MB."
+                 "This printer has 256 MB of RAM: HelixScreen is meant for 512 MB printers."
                : "GrumpyScreen runs on the printer's screen and controls Klipper on your SBC. "
                  "After installing, point its config in /usr/data/grumpyscreen/ at the SBC. "
                  "HelixScreen also runs, with limited support."));
         add_button("GrumpyScreen (recommended)", "touch-yes");
-        if (!no_helix) add_button("HelixScreen", "touch-helix");
+        add_button(no_helix ? "HelixScreen (not recommended)" : "HelixScreen", "touch-helix");
         add_button("No", "touch-no");
         break;
     case PAGE_HELIX_WARN:
-        set_title(next, "HelixScreen: limited support");
-        lv_label_set_text(body_label,
-            "HelixScreen is installed from its newest release, betas included, using its "
-            "build for the FlashForge AD5X, which has the same chip.");
-        lv_label_set_text_static(notice_label,
-            LV_SYMBOL_WARNING "  HelixScreen is not fully supported on the Creator 5: it "
-            "uses a lot of the printer's CPU and memory, which Klipper needs too, so a print "
-            "may stop with \"Timer too close\". You will not get full support for it. Do you "
-            "accept this?");
+        set_title(next, no_helix ? "HelixScreen on a 256 MB printer" : "HelixScreen: limited support");
+        lv_label_set_text(body_label, no_helix
+            ? "This printer has only 256 MB of RAM. HelixScreen needs about 60 MB more than "
+              "GrumpyScreen, and with Klipper and Moonraker running there's little to spare. "
+              "It's installed from its newest release, using its build for the FlashForge AD5X."
+            : "HelixScreen is installed from its newest release, betas included, using its "
+              "build for the FlashForge AD5X, which has the same chip.");
+        lv_label_set_text_static(notice_label, no_helix
+            ? LV_SYMBOL_WARNING "  Not recommended on this printer: when memory runs out, the "
+              "printer can freeze for minutes and stop a print with an MCU shutdown. "
+              "HelixScreen is not supported on 256 MB printers, and you will not get support "
+              "for problems it causes. Install it anyway?"
+            : LV_SYMBOL_WARNING "  HelixScreen is not fully supported on the Creator 5: it "
+              "uses a lot of the printer's CPU and memory, which Klipper needs too, so a print "
+              "may stop with \"Timer too close\". You will not get full support for it. Do you "
+              "accept this?");
         lv_obj_clear_flag(notice_label, LV_OBJ_FLAG_HIDDEN);
         add_button("Back", "helix-back");
-        add_button(LV_SYMBOL_OK "  I accept", "helix-accept");
+        if (no_helix)
+            add_confirm_button(LV_SYMBOL_WARNING "  Install anyway", "helix-accept");
+        else
+            add_button(LV_SYMBOL_OK "  I accept", "helix-accept");
         break;
     case PAGE_READY:
         if (update_configs) {
