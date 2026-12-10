@@ -17,7 +17,7 @@
 enum page { PAGE_WELCOME, PAGE_CHECK, PAGE_MODE, PAGE_WEB, PAGE_TOUCHSCREEN, PAGE_READY,
             PAGE_RUNNING, PAGE_DONE, PAGE_ERROR, PAGE_RESTORE, PAGE_KERNEL,
             PAGE_INSTALLED, PAGE_ROLLBACK, PAGE_UPDATE, PAGE_OFFLINE, PAGE_WIFI_PASS,
-            PAGE_TUNNEL_WARN, PAGE_CLEANUP, PAGE_HELIX_WARN };
+            PAGE_TUNNEL_WARN, PAGE_CLEANUP, PAGE_HELIX_WARN, PAGE_EMMC };
 static enum page page_now;
 static enum page cleanup_from;  /* the page Clean up storage was opened from */
 static const char *payload_path, *backup_path, *script_path;
@@ -83,6 +83,12 @@ static bool installed_same, update_configs;
  * "Update available", which reinstalls with the recorded setup. */
 static bool update_available;
 static bool space_low;
+/* Under 384 MB of RAM (a 256 MB unit, NOHELIX): HelixScreen isn't offered. */
+static bool no_helix;
+/* A bigger eMMC than stock with unallocated space (EMMC, at the end of an
+ * install or Update Configs): PAGE_EMMC asks before the done page. */
+static bool emmc_offer, emmc_reboot, emmc_after_reconfigure;
+static int emmc_disk_gb, emmc_free_gb;
 /* The MCU package on the drive failed its checksum (MCUFORCE); the error
  * page offers to install again and flash it anyway (force_mcu), checked
  * against the md5sum.list inside it instead. */
@@ -131,6 +137,7 @@ static const char *page_icon(enum page p)
     case PAGE_ERROR:
     case PAGE_HELIX_WARN:
     case PAGE_TUNNEL_WARN:
+    case PAGE_EMMC:
     case PAGE_KERNEL: return LV_SYMBOL_WARNING;
     case PAGE_RUNNING: return LV_SYMBOL_DOWNLOAD;
     case PAGE_MODE:  return LV_SYMBOL_SETTINGS;
@@ -321,6 +328,7 @@ static void start_action(const char *action)
     }
     if (demo_root) setenv("OC_DEMO_ROOT", demo_root, 1);
     else unsetenv("OC_DEMO_ROOT");
+    if (strcmp(action, "emmc-expand") != 0) emmc_offer = emmc_reboot = false;
     if (force_mcu) setenv("OC_IGNORE_MCU_CHECKSUM", "1", 1);
     else unsetenv("OC_IGNORE_MCU_CHECKSUM");
     force_mcu = mcu_forceable = false;
@@ -451,6 +459,10 @@ static void action_button(lv_event_t *event)
         touchscreen = "helix"; show_page(PAGE_READY);
     } else if (strcmp(action, "helix-back") == 0) {
         show_page(PAGE_TOUCHSCREEN);
+    } else if (strcmp(action, "emmc-skip") == 0) {
+        show_page(PAGE_DONE);
+    } else if (strcmp(action, "emmc-expand") == 0) {
+        demo_root = NULL; start_action("emmc-expand");
     } else if (strcmp(action, "install") == 0) {
         demo_root = NULL; unsetenv("OC_SKIP_BACKUP"); start_action("install");
     } else if (strcmp(action, "install-nobackup") == 0) {
@@ -548,7 +560,8 @@ static lv_obj_t *add_button(const char *text, const char *action)
                      strcmp(action, "install-nobackup") == 0 ||
                      strcmp(action, "update-nobackup") == 0 ||
                      strcmp(action, "update-home") == 0 || strcmp(action, "change-setup") == 0 ||
-                     strcmp(action, "cleanup-confirm") == 0 || strcmp(action, "cleanup-back") == 0;
+                     strcmp(action, "cleanup-confirm") == 0 || strcmp(action, "cleanup-back") == 0 ||
+                     strcmp(action, "emmc-skip") == 0;
     lv_obj_t *b = make_button(button_row, text, action, !secondary, 220, 58);
     lv_obj_fade_in(b, 160, 60);
     return b;
@@ -851,8 +864,10 @@ static void show_page(enum page next)
     else lv_obj_add_flag(wifi_button, LV_OBJ_FLAG_HIDDEN);
     lv_obj_align(step_label, LV_ALIGN_TOP_RIGHT,
                  wifi_shown ? -328 : start_page ? -226 : -124, 18);
+    bool emmc_running = strcmp(current_action, "emmc-expand") == 0;
     bool restoring = strcmp(current_action, "restore") == 0;
-    bool reconfiguring = strcmp(current_action, "reconfigure") == 0;
+    bool reconfiguring = strcmp(current_action, "reconfigure") == 0 ||
+                         (emmc_running && emmc_after_reconfigure);
     bool full_rollback = strcmp(current_action, "stock-reset") == 0;
     bool rolling_back = full_rollback || strcmp(current_action, "rollback") == 0;
     bool cleaning = strcmp(current_action, "cleanup") == 0;
@@ -1038,13 +1053,20 @@ static void show_page(enum page next)
     case PAGE_TOUCHSCREEN:
         set_title(next, "Install touchscreen UI?");
         lv_label_set_text(body_label, strcmp(mode, "soc") == 0
-            ? "GrumpyScreen is recommended for on-printer control. HelixScreen also "
-              "runs, with limited support."
-            : "GrumpyScreen runs on the printer's screen and controls Klipper on your SBC. "
-              "After installing, point its config in /usr/data/grumpyscreen/ at the SBC. "
-              "HelixScreen also runs, with limited support.");
+            ? (no_helix
+               ? "GrumpyScreen runs on the printer's screen for on-printer control. "
+                 "HelixScreen needs a 512 MB Creator 5; this printer has 256 MB."
+               : "GrumpyScreen is recommended for on-printer control. HelixScreen also "
+                 "runs, with limited support.")
+            : (no_helix
+               ? "GrumpyScreen runs on the printer's screen and controls Klipper on your SBC. "
+                 "After installing, point its config in /usr/data/grumpyscreen/ at the SBC. "
+                 "HelixScreen needs a 512 MB Creator 5; this printer has 256 MB."
+               : "GrumpyScreen runs on the printer's screen and controls Klipper on your SBC. "
+                 "After installing, point its config in /usr/data/grumpyscreen/ at the SBC. "
+                 "HelixScreen also runs, with limited support."));
         add_button("GrumpyScreen (recommended)", "touch-yes");
-        add_button("HelixScreen", "touch-helix");
+        if (!no_helix) add_button("HelixScreen", "touch-helix");
         add_button("No", "touch-no");
         break;
     case PAGE_HELIX_WARN:
@@ -1182,13 +1204,36 @@ static void show_page(enum page next)
         add_button("No, go back", "cleanup-back");
         add_confirm_button(LV_SYMBOL_TRASH "  Yes, delete", "cleanup");
         break;
+    case PAGE_EMMC: {
+        static char text[400];
+        set_title(next, "Use the whole eMMC?");
+        snprintf(text, sizeof(text),
+                 "This printer's eMMC is %d GB, but /usr/data (your files, configs and prints) "
+                 "only uses the layout FlashForge made for its 8 GB eMMC: %d GB is unallocated. "
+                 "Expanding grows /usr/data onto all of it. Your files stay, and nothing else on "
+                 "the eMMC moves.", emmc_disk_gb, emmc_free_gb);
+        lv_label_set_text(body_label, text);
+        lv_label_set_text_static(notice_label,
+            LV_SYMBOL_WARNING "  Only expand with a reliable source of power. If the printer is "
+            "turned off or loses power while the partition table and filesystem are being "
+            "written, it will brick your unit. If you are not sure, skip: OpenCreator works the "
+            "same without it, and you can expand later with the emmc-expand plugin.");
+        lv_obj_clear_flag(notice_label, LV_OBJ_FLAG_HIDDEN);
+        add_button("Skip", "emmc-skip");
+        add_confirm_button(LV_SYMBOL_OK "  Expand", "emmc-expand");
+        break;
+    }
     case PAGE_RUNNING:
-        set_title(next, restoring ? "Restoring backup"
+        set_title(next, emmc_running ? "Expanding storage"
+                        : restoring ? "Restoring backup"
                         : rolling_back ? "Rolling back to stock"
                         : cleaning ? "Cleaning up storage"
                         : reconfiguring ? "Applying changes"
                         : demo_root ? "Demo installing" : "Installing");
-        lv_label_set_text(body_label, demo_root
+        lv_label_set_text(body_label, emmc_running
+            ? "Growing /usr/data onto the whole eMMC. Do not power off: losing power now "
+              "can brick the printer."
+            : demo_root
             ? "Follow the live status below. Writing to " OC_DEMO_INSTALL_ROOT
               ", not the real system -- safe to power off."
             : full_rollback ? "Downloading the stock MCU firmware, then putting it, the stock boot "
@@ -1265,12 +1310,26 @@ static void show_page(enum page next)
                     "your SBC's Moonraker address (its IP address, port 7125).");
                 lv_obj_clear_flag(notice_label, LV_OBJ_FLAG_HIDDEN);
             }
+            if (emmc_running) {
+                lv_label_set_text_static(notice_label, emmc_reboot
+                    ? "eMMC: the partition table is updated; /usr/data grows to the whole "
+                      "eMMC on its own at the next start."
+                    : "eMMC: /usr/data now uses the whole eMMC.");
+                lv_obj_clear_flag(notice_label, LV_OBJ_FLAG_HIDDEN);
+            }
         }
         break;
     case PAGE_ERROR:
-        set_title(next, restoring ? "Restore stopped"
+        set_title(next, emmc_running ? "eMMC expansion stopped"
+                        : restoring ? "Restore stopped"
                         : rolling_back ? "Rollback stopped"
                         : cleaning ? "Cleanup stopped" : "Installation stopped");
+        if (emmc_running) {
+            lv_label_set_text(body_label, "OpenCreator itself is installed. Open the log to see "
+                              "how far the expansion got before you power cycle the printer.");
+            add_button("Start over", "restart");
+            break;
+        }
         if (mcu_forceable && strcmp(current_action, "install") == 0) {
             lv_label_set_text(body_label, "The MCU firmware package on the USB drive failed its checksum, so "
                               "nothing was flashed. Flash anyway checks every firmware file inside the "
@@ -1371,6 +1430,12 @@ static void process_line(char *line)
     } else if (strncmp(line, "SPACE LOW ", 10) == 0) {
         space_low = true;
         space_mb = atoi(line + 10);
+    } else if (strcmp(line, "NOHELIX") == 0) {
+        no_helix = true;
+    } else if (strncmp(line, "EMMC ", 5) == 0) {
+        emmc_offer = sscanf(line + 5, "%d %d", &emmc_disk_gb, &emmc_free_gb) == 2;
+    } else if (strcmp(line, "EMMCREBOOT") == 0) {
+        emmc_reboot = true;
     } else if (strncmp(line, "STOCK ", 6) == 0) {
         snprintf(stock_found, sizeof(stock_found), "%.500s", line + 6);
     } else if (strncmp(line, "BACKUP ", 7) == 0) {
@@ -1436,6 +1501,10 @@ static void poll_child(void)
                   : !online ? PAGE_OFFLINE
                   : installed_same && model_known ? PAGE_INSTALLED
                   : update_available && model_known ? PAGE_UPDATE : PAGE_MODE);
+    } else if (emmc_offer && !demo_root && (strcmp(current_action, "install") == 0 ||
+                                            strcmp(current_action, "reconfigure") == 0)) {
+        emmc_after_reconfigure = strcmp(current_action, "reconfigure") == 0;
+        show_page(PAGE_EMMC);
     } else {
         show_page(PAGE_DONE);
     }

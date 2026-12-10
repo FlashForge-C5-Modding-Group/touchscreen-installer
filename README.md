@@ -223,11 +223,37 @@ option during the install, so opkg and pip don't wait for the flash on every
 write. It's put back, followed by a `sync`, when the installer exits, also
 after an error.
 
+## Bigger eMMC (expand `/usr/data`)
+
+Newer Creator 5 units (the 256 MB ones) have a 64 GB eMMC, but FlashForge's
+image carries the partition table made for its 8 GB eMMC, so the rest is
+unallocated. At the end of an install or Update Configs, `emmc_offer` checks for
+an eMMC over 8 GB whose `userdata` partition (`/usr/data`, the last one) can grow,
+using `common/emmc_expand.py` (the
+[emmc-expand](https://github.com/FlashForge-C5-Modding-Group/emmc-expand) plugin's
+script) in its check mode, which writes nothing. If it can, `EMMC <disk GB>
+<unallocated GB>` makes the app ask before the done page. Its warning says expanding
+needs a reliable power source, since losing power while the partition table and
+filesystem are written can brick the printer. **Skip** goes straight to the done page;
+**Expand** (after a short confirm wait) runs the `emmc-expand` action:
+`emmc_expand.py --expand` grows the partition table entry and then the mounted
+filesystem with `resize2fs`. If the kernel won't take the new size while
+`/usr/data` is mounted (`EMMCREBOOT`), it writes a one-shot
+`startup/scripts/00-emmc-resize.sh` that grows the filesystem at the next start
+and removes itself. On a stock 8 GB eMMC nothing is offered.
+
 ## Other features
 
 - **Preflight warnings**: `check` warns about less than 256 MB free on
   `/usr/data` or the backup drive (`OC_MIN_FREE_KB` overrides the threshold),
   a missing or read-only backup destination, and missing installer scripts.
+- **256 MB units**: `check` prints `MEMORY <MB>` and, under 384 MB, `NOHELIX`:
+  HelixScreen isn't offered there, and an install or update that asks for it
+  (an earlier install's record) installs GrumpyScreen instead. `OC_MEM_KB`
+  overrides the detected `MemTotal`.
+- **Backups**: each folder is compressed while it's written to the USB drive
+  (no uncompressed copy has to fit there). A drive that fills up stops the
+  install with how much space it had, and leaves no half-written archive.
 - **Old FlashForge versions**: `/usr/prog` is under 1 GB, so every install
   backs up and then removes FlashForge's leftover update archives
   (`/usr/prog/PROGRAM/*/*.tar.xz`) and all but the newest `software`, `library`
@@ -294,6 +320,9 @@ Lines written by `scripts/install.sh` and payload scripts:
 | `MODEL machine pid`    | Detected printer model                     |
 | `KERNEL OK/MISMATCH package` | Whether the kernel package is supported |
 | `BACKUP path`          | Enables Restore backup                     |
+| `NOHELIX`              | Under 384 MB of RAM: no HelixScreen choice |
+| `EMMC disk free`       | Bigger eMMC with unallocated GB: ask to expand |
+| `EMMCREBOOT`           | Expansion finishes at the next start       |
 
 ## Touch input
 

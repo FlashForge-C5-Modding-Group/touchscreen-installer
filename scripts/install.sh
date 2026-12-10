@@ -353,6 +353,86 @@ reverted_to_stock() {
         { [ -f "$INSTALL_STATE" ] || [ -f "$INSTALL_STATE.rolled-back" ] ||
           [ -f "$STATE_DIR/firmwareExe.stock" ]; }
 }
+# Creator 5 units ship with 512 MB or, newer ones, 256 MB (MemTotal about 470 MB
+# or 225 MB). HelixScreen needs about 60 MB more than GrumpyScreen, which a
+# 256 MB unit running Klipper and Moonraker doesn't have, so it is 512 MB only.
+HELIX_MIN_KB=393216
+mem_kb() {
+    [ -z "${OC_MEM_KB:-}" ] || { echo "$OC_MEM_KB"; return; }
+    awk '/^MemTotal:/ { print $2; exit }' /proc/meminfo 2>/dev/null
+}
+helix_ok() {
+    kb=$(mem_kb)
+    [ -z "$kb" ] || [ "$kb" -ge "$HELIX_MIN_KB" ]
+}
+# HelixScreen asked for on a 256 MB unit (a choice, or the record of an
+# earlier install): GrumpyScreen instead.
+gate_helix() {
+    if [ "$TOUCHSCREEN" = helix ] && ! helix_ok; then
+        warn "HelixScreen needs a 512 MB Creator 5; this one has $(($(mem_kb) / 1024)) MB. Installing GrumpyScreen instead."
+        TOUCHSCREEN=yes
+    fi
+}
+# A bigger eMMC than stock (newer 256 MB units have 64 GB) still carries the
+# stock partition table, made for FlashForge's 8 GB eMMC: the rest is
+# unallocated. At the end of an install, EMMC <disk GB> <unallocated GB> tells
+# the app, which asks; "emmc-expand" then grows /usr/data (userdata, the last
+# partition) to the end of the eMMC with common/emmc_expand.py, the
+# emmc-expand plugin's script. Never without the user saying so.
+EMMC_MIN_SECTORS=15625000   # 8 GB; FlashForge's eMMC is 15.3 million sectors
+stock_python() {
+    LD_LIBRARY_PATH=/usr/prog/Python-3.8.2/lib:/usr/prog/openssl-1.0.2d/lib:/usr/prog/libffi-3.4.4/lib \
+        /usr/prog/Python-3.8.2/bin/python3 "$@"
+}
+emmc_offer() {
+    [ -z "$DEMO_ROOT" ] || return 0
+    dev=$(awk '$2 == "/usr/data" { d = $1 } END { print d }' /proc/mounts)
+    sys=/sys/class/block/${dev##*/}
+    [ -n "$dev" ] && [ -f "$sys/partition" ] || return 0
+    disk=$(basename "$(dirname "$(readlink -f "$sys")")")
+    disk_sectors=$(cat "/sys/class/block/$disk/size" 2>/dev/null) || return 0
+    [ "$disk_sectors" -gt "$EMMC_MIN_SECTORS" ] || return 0
+    end=$(($(cat "$sys/start") + $(cat "$sys/size")))
+    # Its check changes nothing; "would grow" only on a layout it can expand.
+    stock_python "$PAYLOAD/common/emmc_expand.py" 2>&1 | grep -q '^emmc-expand: would grow' || return 0
+    stage "eMMC: $((disk_sectors / 1953125)) GB, $(((disk_sectors - end) / 1953125)) GB of it unallocated"
+    printf 'EMMC %s %s\n' "$((disk_sectors / 1953125))" "$(((disk_sectors - end) / 1953125))"
+}
+emmc_expand() {
+    [ -z "$DEMO_ROOT" ] || die "the eMMC isn't expanded in the demo"
+    [ "$(id -u)" -eq 0 ] || die "expanding the eMMC requires root"
+    progress 0 1
+    stage "Expanding /usr/data onto the whole eMMC. Do not power off."
+    { stock_python "$PAYLOAD/common/emmc_expand.py" --expand 2>&1; echo $? > /tmp/oc-emmc.rc; } |
+        tee /tmp/oc-emmc.log | sed 's/^emmc-expand: /STAGE /'
+    rc=$(cat /tmp/oc-emmc.rc 2>/dev/null || echo 1)
+    rm -f /tmp/oc-emmc.rc
+    sync
+    [ "$rc" = 0 ] || die "eMMC expansion failed; see the log. /usr/data was left as the log says"
+    progress 1 1
+    # The kernel wouldn't take the new size while /usr/data is mounted: the
+    # table is written, and the next boot reads it. A one-shot startup script
+    # grows the filesystem then (online, as here) and removes itself.
+    if grep -q 'reboot the printer to finish' /tmp/oc-emmc.log; then
+        dev=$(awk '$2 == "/usr/data" { d = $1 } END { print d }' /proc/mounts)
+        hook=/usr/data/opencreator/startup/scripts/00-emmc-resize.sh
+        mkdir -p "${hook%/*}" /usr/data/logs
+        cat > "$hook" <<EOF
+#!/bin/sh
+# Written by the OpenCreator installer: /usr/data's partition was grown onto
+# the whole eMMC; this grows its filesystem to match, then removes itself.
+if /sbin/resize2fs $dev >> /usr/data/logs/oc-emmc-resize.log 2>&1; then
+    rm -f "\$0"
+fi
+EOF
+        chmod 755 "$hook"
+        sync
+        printf 'EMMCREBOOT\n'
+        stage "Partition table updated; /usr/data grows to the whole eMMC at the next start"
+    else
+        stage "eMMC expansion complete"
+    fi
+}
 check() {
     printf 'VERSION %s\n' "$INSTALLER_VERSION"
     printf 'RELEASE %s\n' "$INSTALLER_RELEASE"
@@ -392,6 +472,9 @@ check() {
         stage "No prior OpenCreator install record"
     fi
     preflight
+    kb=$(mem_kb)
+    [ -z "$kb" ] || printf 'MEMORY %s\n' "$((kb / 1024))"
+    helix_ok || printf 'NOHELIX\n'
     if online; then printf 'NETWORK OK\n'; else printf 'NETWORK DOWN\n'; fi
     warned=
     for folder in $(foreign_folders); do
@@ -424,6 +507,35 @@ check() {
         printf 'REVERTED\n'
         warn "firmwareExe is back to stock, so OpenCreator is not running. Continuing will reinstall OpenCreator."
     fi
+}
+# One folder into the backup drive (the USB stick). Compressed as it is read
+# (the printer's busybox tar has no -z), so no uncompressed copy ever has to
+# fit on the stick; a stick that fills up says so instead of tar's
+# "Wrote only 4096 of 10240 bytes", and leaves no half-written archive.
+backup_one() {
+    folder=$1 out=$2 gz=$3
+    if [ "$gz" = 1 ] && command -v gzip >/dev/null 2>&1; then
+        file=$out.tar.gz
+        rm -f "$out.rc"
+        { tar -C "${DEMO_ROOT:-/}" -cf - "$folder"; echo $? > "$out.rc"; } | gzip -c > "$file.tmp"
+        rc=$?
+        [ "$rc" = 0 ] && rc=$(cat "$out.rc" 2>/dev/null || echo 1)
+        rm -f "$out.rc"
+    else
+        file=$out.tar
+        tar -C "${DEMO_ROOT:-/}" -cf "$file.tmp" "$folder"
+        rc=$?
+    fi
+    if [ "$rc" != 0 ]; then
+        rm -f "$file.tmp"
+        size=$(du -sk "$DEMO_ROOT/$folder" 2>/dev/null | awk '{ print $1 }')
+        avail=$(free_kb "${out%/*}")
+        if [ -n "$avail" ] && [ "$avail" -lt 102400 ]; then
+            die "backup failed: the USB drive is full ($((avail / 1024)) MB free; /$folder is $((${size:-0} / 1024)) MB before compression). Free up space on it (older backups are in its opencreator/backups folder) or use a bigger drive"
+        fi
+        die "backup failed: /$folder"
+    fi
+    mv "$file.tmp" "$file" || die "backup failed: /$folder"
 }
 backup_folders() {
     [ -n "$DEMO_ROOT" ] || [ "$(id -u)" -eq 0 ] || die "backup requires root"
@@ -463,12 +575,7 @@ backup_folders() {
                 *) gz=1 ;;
             esac
             stage "Backing up /$folder"
-            # The printer's busybox tar has no -z, so compress separately.
-            tar -C "${DEMO_ROOT:-/}" -cf "$target/$name.tar.tmp" "$folder" || die "backup failed: /$folder"
-            mv "$target/$name.tar.tmp" "$target/$name.tar"
-            if [ "$gz" = 1 ] && command -v gzip >/dev/null 2>&1; then
-                gzip -f "$target/$name.tar" || die "backup compression failed: /$folder"
-            fi
+            backup_one "$folder" "$target/$name" "$gz"
         else
             stage "Not present, skipping /$folder"
             case "$folder" in
@@ -500,6 +607,7 @@ install_payload() {
     case "$MODE" in soc|tunnel) ;; *) die "invalid install mode" ;; esac
     case "$WEB" in mainsail|fluidd|none) ;; *) die "invalid web UI" ;; esac
     case "$TOUCHSCREEN" in yes|helix|no) ;; *) die "invalid touchscreen choice" ;; esac
+    gate_helix
     [ "$MODE" != tunnel ] || [ "$WEB" = none ] || die "tunnel mode must skip web UI"
     [ "$MODE" != soc ] || [ "$WEB" != none ] || die "SoC mode requires a web UI"
     detect_model || die "unsupported or undetected printer model"
@@ -582,6 +690,7 @@ install_payload() {
     write_state
     progress "$total" "$total"
     stage "OpenCreator installation complete"
+    emmc_offer
 }
 # Restores the newest backup. Archives may be rooted at / (backup_folders)
 # or (older installers) at the folder's parent, so check the first entry.
@@ -685,6 +794,7 @@ reconfigure() {
     case "$MODE" in soc|tunnel) ;; *) die "invalid install mode" ;; esac
     case "$WEB" in mainsail|fluidd|none) ;; *) die "invalid web UI" ;; esac
     case "$TOUCHSCREEN" in yes|helix|no) ;; *) die "invalid touchscreen choice" ;; esac
+    gate_helix
     [ "$MODE" != tunnel ] || [ "$WEB" = none ] || die "tunnel mode must skip web UI"
     [ "$MODE" != soc ] || [ "$WEB" != none ] || die "SoC mode requires a web UI"
     [ -f "$INSTALL_STATE" ] || die "no OpenCreator install record; use Recovery instead"
@@ -778,6 +888,7 @@ reconfigure() {
     write_state
     progress "$total" "$total"
     stage "Changes applied; unplug the USB drive and power cycle the printer to start with them"
+    emmc_offer
 }
 
 # Rollback to stock: only FlashForge's firmwareExe goes back. Everything
@@ -981,5 +1092,6 @@ case "$ACTION" in
     wifi-scan) wifi_scan ;;
     wifi-connect) wifi_connect ;;
     restore) restore_backup ;;
+    emmc-expand) emmc_expand ;;
     *) die "unknown action" ;;
 esac
