@@ -10,6 +10,8 @@ eMMC (only that partition's end moves), the kernel is told the new size, and
 the mounted ext4 filesystem is grown in place with resize2fs. If the kernel
 won't take the new size while /usr/data is mounted, reboot and run --expand
 again: the next boot reads the new table and the filesystem is grown then.
+Some stock images have no resize2fs: --expand installs Entware's, and without
+either nothing is changed, so the table never runs ahead of the filesystem.
 
 Nothing is changed unless asked:
     emmc_expand.py            only report what --expand would do
@@ -214,6 +216,24 @@ def find_tool(name):
                         ':/sbin:/usr/sbin:/opt/sbin:/opt/bin')
 
 
+def resize_tool(check):
+    """resize2fs, installed from Entware when the stock image has none.
+    Reporting only (check) never installs: it names the tool --expand would
+    install, or None when there's no way to get it."""
+    tool = find_tool('resize2fs')
+    if tool is not None:
+        return tool
+    opkg = find_tool('opkg')
+    if opkg is None:
+        return None
+    if check:
+        return 'resize2fs (from Entware, installed on --expand)'
+    log('resize2fs missing: installing it from Entware')
+    subprocess.call([opkg, 'update'])
+    subprocess.call([opkg, 'install', 'resize2fs'])
+    return find_tool('resize2fs')
+
+
 def size(sectors):
     return '%.1f GiB' % (sectors * SECTOR / 1024.0 ** 3)
 
@@ -227,6 +247,13 @@ def run(mount, check):
         mount, size(d['kernel_sectors'])))
 
     new_last = plan(gpt, d['disk_sectors'], d['number'])
+    # Before the table changes: a partition grown without resize2fs to grow
+    # its filesystem would leave the extra space unused
+    resize2fs = None
+    if new_last is not None:
+        resize2fs = resize_tool(check)
+        if resize2fs is None:
+            raise Refused('resize2fs not found and no Entware to install it')
     if new_last is None:
         table_last = gpt.entry(d['number'])[2]
         log('the eMMC is not bigger than its partition table: nothing to expand')
@@ -264,13 +291,14 @@ def run(mount, check):
     if d['kernel_sectors'] * SECTOR - fs < MIN_GROW:
         log('the filesystem already fills %s (%s)' % (d['dev'], size(fs // SECTOR)))
         return 0
+    if resize2fs is None:
+        resize2fs = resize_tool(check)
+    if resize2fs is None:
+        raise Refused('resize2fs not found and no Entware to install it')
     if check:
         log('would grow the filesystem from %s to %s'
             % (size(fs // SECTOR), size(d['kernel_sectors'])))
         return 0
-    resize2fs = find_tool('resize2fs')
-    if resize2fs is None:
-        raise Refused('resize2fs not found')
     log('growing the filesystem from %s to %s' % (size(fs // SECTOR),
                                                   size(d['kernel_sectors'])))
     if subprocess.call([resize2fs, d['dev']]) != 0:
