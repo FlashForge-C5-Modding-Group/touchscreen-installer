@@ -474,6 +474,10 @@ check() {
     preflight
     kb=$(mem_kb)
     [ -z "$kb" ] || printf 'MEMORY %s\n' "$((kb / 1024))"
+    # The printer's whole eMMC, rounded: 8 GB (7.65 or 8 GB units) or 64 GB. The app shows it
+    # beside the RAM size; EMMC below is the unallocated space, and only when there is some.
+    emmc_disk=$(cat /sys/class/block/mmcblk0/size 2>/dev/null) || emmc_disk=
+    [ -z "$emmc_disk" ] || printf 'EMMCDISK %s\n' "$(((emmc_disk + 976562) / 1953125))"
     helix_ok || printf 'NOHELIX\n'
     if online; then printf 'NETWORK OK\n'; else printf 'NETWORK DOWN\n'; fi
     warned=

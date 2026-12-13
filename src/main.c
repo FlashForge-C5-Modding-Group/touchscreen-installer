@@ -47,6 +47,8 @@ static char installer_version[32] = "?";
  * version above is the one-word id the install record compares. */
 static char release_name[64];
 static char mcu_drive[48] = "none", mcu_boards[48] = "none";
+/* The printer's own hardware, from install.sh's MEMORY and EMMCDISK lines: 0 = unknown. */
+static int hw_mem_mb, hw_emmc_gb;
 static lv_obj_t *version_label, *tips_label;
 static uint64_t running_since, splash_until;
 /* The running step (from install.sh's "Running NN-name.sh" and PROGRESS
@@ -309,12 +311,16 @@ static const char *release_label(const char *version)
 
 static void update_version(void)
 {
-    static char buf[256];
-    char boards[64] = "";
+    static char buf[352];
+    char boards[64] = "", memory[48] = "";
     if (strcmp(mcu_boards, "none") != 0)
         snprintf(boards, sizeof(boards), " (boards %.8s)", mcu_boards);
-    snprintf(buf, sizeof(buf), "%s  |  MCU firmware %.8s%s  |  Kernel %.40s  |  Built %s",
-             release_label(installer_version), mcu_drive, boards, kernel_text, __DATE__);
+    if (hw_mem_mb > 0 && hw_emmc_gb > 0)
+        snprintf(memory, sizeof(memory), "%d MB, %d GB eMMC  |  ", hw_mem_mb, hw_emmc_gb);
+    else if (hw_mem_mb > 0)
+        snprintf(memory, sizeof(memory), "%d MB  |  ", hw_mem_mb);
+    snprintf(buf, sizeof(buf), "%s  |  MCU firmware %.8s%s  |  Kernel %.40s  |  %sBuilt %s",
+             release_label(installer_version), mcu_drive, boards, kernel_text, memory, __DATE__);
     lv_label_set_text(version_label, buf);
 }
 
@@ -1392,6 +1398,12 @@ static void process_line(char *line)
         update_version();
     } else if (strncmp(line, "MCU ", 4) == 0) {
         sscanf(line + 4, "%47s %47s", mcu_drive, mcu_boards);
+        update_version();
+    } else if (strncmp(line, "MEMORY ", 7) == 0) {
+        hw_mem_mb = atoi(line + 7);
+        update_version();
+    } else if (strncmp(line, "EMMCDISK ", 9) == 0) {
+        hw_emmc_gb = atoi(line + 9);
         update_version();
     }
     if (strcmp(line, "NETWORK DOWN") == 0) online = false;
