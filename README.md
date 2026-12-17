@@ -73,6 +73,12 @@ Both modes start with:
    libraries don't all resolve (checked with `LD_TRACE_LOADED_OBJECTS`, which
    lists them without running it).
 
+   If bin.entware.net cannot deliver `opkg`, the installer falls back to the
+   static `opkg` binary in the `entware-packages` GitHub release
+   (`FlashForge-C5-Modding-Group/entware-packages`), unpacks that release's
+   `entware.zip` snapshot for `Packages.gz` and compiler headers, installs the
+   needed packages from `packages.zip`, and gets the pinned binutils 2.45.1
+   packages from the same GitHub release if the Entware archive is unreachable.
    Until Entware works, the backend leaves `/opt/bin` off `PATH`
    (`use_entware` in `scripts/install.sh`, checked again after each step):
    Entware's tar, grep, find, xz and curl shadow the system's, and a broken

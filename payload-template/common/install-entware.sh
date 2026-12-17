@@ -17,6 +17,11 @@ ENTWARE_FALLBACK_URL="https://github.com/FlashForge-C5-Modding-Group/entware-pac
 ENTWARE_FALLBACK_URL_ALT="http://github.com/FlashForge-C5-Modding-Group/entware-packages/releases/latest/download/packages.zip"
 ENTWARE_FALLBACK_URL_BOOT="https://github.com/FlashForge-C5-Modding-Group/entware-packages/releases/latest/download/entware.zip"
 ENTWARE_FALLBACK_URL_BOOT_ALT="http://github.com/FlashForge-C5-Modding-Group/entware-packages/releases/latest/download/entware.zip"
+ENTWARE_FALLBACK_OPKG_URL="https://github.com/FlashForge-C5-Modding-Group/entware-packages/releases/latest/download/opkg"
+ENTWARE_FALLBACK_OPKG_URL_ALT="http://github.com/FlashForge-C5-Modding-Group/entware-packages/releases/latest/download/opkg"
+ENTWARE_FALLBACK_BINUTILS_URL="https://github.com/FlashForge-C5-Modding-Group/entware-packages/releases/latest/download/binutils-2.45.1.zip"
+ENTWARE_FALLBACK_BINUTILS_URL_ALT="http://github.com/FlashForge-C5-Modding-Group/entware-packages/releases/latest/download/binutils-2.45.1.zip"
+ENTWARE_OFFLINE=0
 PAYLOAD_DIR=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 # SoC: Python (and its libraries) come from python-hf, which is hard-float.
 case "$OC_MODE" in
@@ -135,24 +140,56 @@ if [ ! -x /opt/bin/opkg ] || ! opkg_works; then
         fi
     done
 fi
-# oc_fallback_install PACKAGES...
-# Last resort when bin.entware.net is unreachable (or opkg update can't fix
-# the list): install the needed .ipk files from the entware-packages
-
+# When bin.entware.net cannot deliver opkg itself, install the static opkg
+# binary from the entware-packages GitHub release. Also unpack the snapshot's
+# Packages.gz and compiler headers so the later steps need no Entware feed.
 opkg_works || {
-    # Feed dead after 5 tries: try the entware-packages snapshot
-    # (generic.sh + a Packages.gz copy from the same day), then give up.
     dir=${TMPDIR:-/tmp}/oc-entware-boot.$$
     rm -rf "$dir"; mkdir -p "$dir"
-    echo "WARN Falling back to the entware-packages bootstrap snapshot"
-    if oc_download "$ENTWARE_FALLBACK_URL_BOOT" "$dir/entware.zip" ||
-        oc_download "$ENTWARE_FALLBACK_URL_BOOT_ALT" "$dir/entware.zip"; then
-        oc_unzip "$dir/entware.zip" "$dir" &&
-            echo "STAGE Installing Entware from the snapshot" &&
-            (cd "$dir" && PATH=/usr/sbin:/usr/bin:/sbin:/bin sh generic.sh)
+    echo "WARN Falling back to the GitHub opkg binary from entware-packages"
+    if ! { oc_download "$ENTWARE_FALLBACK_OPKG_URL" "$dir/opkg" ||
+           oc_download "$ENTWARE_FALLBACK_OPKG_URL_ALT" "$dir/opkg"; }; then
+        rm -rf "$dir"
+        die "Entware's server (bin.entware.net) didn't deliver opkg and the GitHub opkg binary could not be downloaded; check the printer's internet and run the installer again later"
+    fi
+    if ! { oc_download "$ENTWARE_FALLBACK_URL_BOOT" "$dir/entware.zip" ||
+           oc_download "$ENTWARE_FALLBACK_URL_BOOT_ALT" "$dir/entware.zip"; }; then
+        rm -rf "$dir"
+        die "the GitHub opkg binary downloaded but the entware-packages snapshot could not; check the printer's internet and run the installer again later"
+    fi
+    mkdir -p /opt/bin /opt/etc /opt/lib/opkg /opt/tmp /opt/var/lock /opt/var/opkg-lists /opt/include
+    cp "$dir/opkg" /opt/bin/opkg && chmod 755 /opt/bin/opkg || {
+        rm -rf "$dir"
+        die "cannot install the GitHub opkg binary into /opt/bin/opkg"
+    }
+    cat > /opt/etc/opkg.conf <<'EOF'
+src/gz entware http://bin.entware.net/mipselsf-k3.4
+dest root /
+lists_dir ext /opt/var/opkg-lists
+arch all 100
+arch mipsel-3x 150
+arch mipsel-3.4 160
+EOF
+    mkdir -p "$dir/snapshot"
+    if ! oc_unzip "$dir/entware.zip" "$dir/snapshot"; then
+        rm -rf "$dir"
+        die "cannot unpack the entware-packages snapshot"
+    fi
+    if [ -f "$dir/snapshot/Packages.gz" ]; then
+        cp "$dir/snapshot/Packages.gz" /opt/var/opkg-lists/entware || {
+            rm -rf "$dir"
+            die "cannot install the snapshot package list"
+        }
+    fi
+    if [ -f "$dir/snapshot/include.tar.gz" ] && [ ! -f /opt/include/stdio.h ]; then
+        gunzip -c "$dir/snapshot/include.tar.gz" | tar x -C /opt/include || {
+            rm -rf "$dir"
+            die "cannot unpack compiler headers from the snapshot"
+        }
     fi
     rm -rf "$dir"
-    opkg_works || die "Entware's server (bin.entware.net) didn't deliver opkg and the snapshot bootstrap failed; check the printer's internet and run the installer again later"
+    opkg_works || die "the GitHub opkg binary did not run; check the printer's internet and run the installer again later"
+    ENTWARE_OFFLINE=1
 }
 # Package scripts need Entware's tools: gcc's postinst writes gcc's specs with
 # "g++ -dumpspecs > .../specs", and with only the system's PATH g++ isn't found,
@@ -200,14 +237,21 @@ oc_fallback_install() {
 }
 
 if [ -n "$missing" ]; then
-    echo "STAGE Updating Entware package lists"
-    /opt/bin/opkg update || true
-    repair_package_list
-    echo "STAGE Installing Entware packages:$missing (this takes a while)"
-    # shellcheck disable=SC2086
-    oc_run_staged /opt/bin/opkg install $missing ||
+    if [ "$ENTWARE_OFFLINE" = 1 ]; then
+        echo "STAGE Installing Entware packages from the snapshot:$missing"
+        # shellcheck disable=SC2086
         oc_fallback_install $missing ||
-        die "opkg install failed (online and offline)"
+            die "opkg install failed (Entware feed unreachable and the snapshot fallback failed)"
+    else
+        echo "STAGE Updating Entware package lists"
+        /opt/bin/opkg update || true
+        repair_package_list
+        echo "STAGE Installing Entware packages:$missing (this takes a while)"
+        # shellcheck disable=SC2086
+        oc_run_staged /opt/bin/opkg install $missing ||
+            oc_fallback_install $missing ||
+            die "opkg install failed (online and offline)"
+    fi
 else
     echo "STAGE All Entware packages already installed"
 fi
@@ -239,11 +283,16 @@ broken_packages() {
 broken=$(broken_packages | sort -u | tr '\n' ' ')
 if [ -n "$broken" ]; then
     echo "WARN Damaged Entware packages (an interrupted download?): $broken"
-    /opt/bin/opkg update || die "opkg update failed"
-    repair_package_list
-    echo "STAGE Reinstalling $broken"
-    # shellcheck disable=SC2086
-    oc_run_staged /opt/bin/opkg install --force-reinstall $broken || die "opkg reinstall failed"
+    if [ "$ENTWARE_OFFLINE" = 1 ]; then
+        # shellcheck disable=SC2086
+        oc_fallback_install $broken || die "Entware package repair failed from the snapshot"
+    else
+        /opt/bin/opkg update || die "opkg update failed"
+        repair_package_list
+        echo "STAGE Reinstalling $broken"
+        # shellcheck disable=SC2086
+        oc_run_staged /opt/bin/opkg install --force-reinstall $broken || die "opkg reinstall failed"
+    fi
     broken=$(broken_packages | sort -u | tr '\n' ' ')
     [ -z "$broken" ] || die "Entware packages still damaged after reinstalling: $broken"
     echo "STAGE Entware packages repaired"
@@ -266,11 +315,23 @@ case "$(installed_binutils)" in
     # (2.46.0-1) ... is up to date"), so ld stayed 2.46 and the link crashed
     # (issue #24).
     pin_dir=$(mktemp -d "${TMPDIR:-/tmp}/oc-binutils.XXXXXX") || die "cannot make a binutils download folder"
-    for package in $BINUTILS_PACKAGES; do
-        wget -q -O "$pin_dir/$package.ipk" \
-            "$ENTWARE/archive/${package}_${BINUTILS_PIN}_mipsel-3.4.ipk" \
-            || die "cannot download binutils $BINUTILS_PIN ($package)"
-    done
+    fetched=1
+    if [ "$ENTWARE_OFFLINE" != 1 ]; then
+        for package in $BINUTILS_PACKAGES; do
+            wget -q -O "$pin_dir/$package.ipk" \
+                "$ENTWARE/archive/${package}_${BINUTILS_PIN}_mipsel-3.4.ipk" \
+                || { fetched=; break; }
+        done
+    fi
+    if [ -z "$fetched" ]; then
+        echo "STAGE Downloading binutils $BINUTILS_PIN from the GitHub fallback"
+        rm -f "$pin_dir"/*.ipk
+        oc_download "$ENTWARE_FALLBACK_BINUTILS_URL" "$pin_dir/binutils.zip" ||
+            oc_download "$ENTWARE_FALLBACK_BINUTILS_URL_ALT" "$pin_dir/binutils.zip" ||
+            { rm -rf "$pin_dir"; die "cannot download binutils $BINUTILS_PIN fallback"; }
+        oc_unzip "$pin_dir/binutils.zip" "$pin_dir" ||
+            { rm -rf "$pin_dir"; die "cannot unpack binutils $BINUTILS_PIN fallback"; }
+    fi
     /opt/bin/opkg flag hold $BINUTILS_PACKAGES >/dev/null 2>&1 || true
     oc_run_staged /opt/bin/opkg install --force-downgrade --force-reinstall \
         "$pin_dir"/*.ipk || die "cannot install binutils $BINUTILS_PIN"
@@ -312,7 +373,11 @@ gcc_works() {
 }
 if ! gcc_works; then
     echo "STAGE Entware's gcc can't compile; reinstalling it"
-    oc_run_staged /opt/bin/opkg install --force-reinstall gcc || die "cannot reinstall gcc"
+    if [ "$ENTWARE_OFFLINE" = 1 ]; then
+        oc_fallback_install gcc || die "cannot reinstall gcc from the snapshot"
+    else
+        oc_run_staged /opt/bin/opkg install --force-reinstall gcc || die "cannot reinstall gcc"
+    fi
     gcc_works || die "Entware's gcc still can't compile after reinstalling it"
     echo "STAGE gcc reinstalled and working"
 fi
@@ -330,10 +395,15 @@ for tool in tar grep find xz curl; do
     if [ -n "$owner" ]; then
         owner=$(basename "$owner" .list)
         echo "WARN Entware's $tool doesn't run; reinstalling $owner"
-        /opt/bin/opkg update || die "opkg update failed"
-        repair_package_list
-        oc_run_staged /opt/bin/opkg install --force-reinstall "$owner" ||
-            die "cannot reinstall Entware's $owner"
+        if [ "$ENTWARE_OFFLINE" = 1 ]; then
+            oc_fallback_install "$owner" ||
+                die "cannot reinstall Entware's $owner from the snapshot"
+        else
+            /opt/bin/opkg update || die "opkg update failed"
+            repair_package_list
+            oc_run_staged /opt/bin/opkg install --force-reinstall "$owner" ||
+                die "cannot reinstall Entware's $owner"
+        fi
         tool_fails "$tool" && die "Entware's $tool still doesn't run after reinstalling $owner"
     else
         echo "WARN /opt/bin/$tool doesn't run and no Entware package owns it; moved to /opt/bin/$tool.broken"
