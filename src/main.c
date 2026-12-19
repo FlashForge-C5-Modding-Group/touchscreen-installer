@@ -1192,10 +1192,10 @@ static void show_page(enum page next)
         {
             static char buf[1024];
             snprintf(buf, sizeof(buf),
-                     "Full rollback puts back FlashForge's firmwareExe that OpenCreator moved "
-                     "aside (downloaded if the printer has none), puts the stock boot logo back "
-                     "and downloads the newest MCU firmware for this model; at the next boot the stock "
-                     "firmware flashes the MCUs, which takes a few minutes.%s%s%s "
+                     "Full rollback downloads FlashForge's newest firmware for this model and "
+                     "installs it: firmwareExe, Klipper and its config, the boot logo and the MCU "
+                     "firmware; at the next boot the stock firmware flashes the MCUs, which takes "
+                     "a few minutes.%s%s%s "
                      "OpenCreator's files stay on the printer; install again to go back.",
                      stock_found[0] ? "\nQuick rollback only puts FlashForge's firmwareExe back, from:\n" : "",
                      stock_found, stock_found[0] ? "\nand leaves the MCU firmware as it is." : "");
@@ -1252,8 +1252,8 @@ static void show_page(enum page next)
             : demo_root
             ? "Follow the live status below. Writing to " OC_DEMO_INSTALL_ROOT
               ", not the real system -- safe to power off."
-            : full_rollback ? "Downloading the stock MCU firmware, then putting it, the stock boot "
-              "logo and FlashForge's firmwareExe in place. Do not power off."
+            : full_rollback ? "Downloading FlashForge's firmware, then installing firmwareExe, "
+              "Klipper, the boot logo and the MCU firmware. Do not power off."
             : rolling_back ? "Putting FlashForge's firmwareExe back. Do not power off."
             : cleaning ? "Deleting files. Do not power off."
             : reconfiguring
@@ -1296,7 +1296,7 @@ static void show_page(enum page next)
         } else if (rolling_back) {
             set_title(next, "Rolled back to stock");
             lv_label_set_text(body_label, full_rollback
-                ? "FlashForge's firmwareExe, boot logo and MCU firmware are in place. Unplug the "
+                ? "FlashForge's firmwareExe, Klipper, boot logo and MCU firmware are in place. Unplug the "
                   "installer USB drive, then turn the printer off and on with its power switch: "
                   "the stock firmware flashes the MCUs first, which takes a few minutes. Do not "
                   "power off while it does."

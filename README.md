@@ -291,20 +291,27 @@ and removes itself. On a stock 8 GB eMMC nothing is offered.
   that did not exist at backup time (listed in `absent.list`) are removed.
   MCU firmware is not rolled back.
 - **Rollback to stock**: offered on the start pages once the model is known.
-  Full rollback (`stock-reset`) uses no backup archive. It puts back the stock
-  `firmwareExe` OpenCreator moved aside (the same copies Quick rollback uses,
-  or the archive's when the printer has none), puts back the stock boot logo
+  Full rollback (`stock-reset`) uses no backup archive. It downloads the
+  newest `software` and `control` folders for the model from
+  `creator-5-pro-firmware-archive` or `creator-5-firmware-archive` and installs
+  them as a FlashForge update (and the stock-2.0 USB drive) does: firmwareExe
+  (also as `software/<version>/firmwareExe`; older software folders are
+  removed), FlashForge's Klipper (`/usr/prog/klipper/klippy`, `start.sh`,
+  `klipper_pri.sh`), its `printer.*.cfg` includes in `/usr/data/config`
+  (`printer.cfg` and its calibration are kept), `app_startup.sh`,
+  `/usr/prog/bin`, the stock `passwd`/`shadow` and the Wi-Fi module. A
+  firmwareExe and Klipper from another release than the MCU firmware leave the
+  printer on the boot logo, so they always come together. The camera firmware,
+  kernel and library are not changed. It needs 128 MB free on `/usr/data`.
+  Every file is checked against its git blob hash from the GitHub API before
+  anything changes. It also puts back the stock boot logo
   (`payload/common/stock-logo.jpeg`, the same 480x800 image as the OpenCreator
-  docs; the archive's rootfs `etc/logo.jpeg` is the 800x480 kernel splash), and
-  downloads the newest `control` folder (MCU
-  firmware, flash tools and FlashForge's `run.sh`) for the model from
-  `creator-5-pro-firmware-archive` or `creator-5-firmware-archive`. Each
-  download is checked against its git blob hash from the GitHub API before
-  anything changes. The control folder replaces `/usr/prog/PROGRAM/control/*` as
-  `control/<version>` (the version from the archive's `software/md5sum.list`)
-  with its `Update` flag, as a FlashForge update leaves it, so FlashForge's
-  `app_startup.sh` flashes the boards at the next boot. OpenCreator's pending
-  MCU flash and firmware marker are removed. Quick rollback, when a stock
+  docs; the archive's rootfs `etc/logo.jpeg` is the 800x480 kernel splash). The
+  control folder (MCU firmware, flash tools and FlashForge's `run.sh`) replaces
+  `/usr/prog/PROGRAM/control/*` as `control/<version>` (the version from the
+  archive's `software/md5sum.list`) with its `Update` flag, as a FlashForge
+  update leaves it, so the new `app_startup.sh` flashes the boards at the next
+  boot. OpenCreator's pending MCU flash and firmware marker are removed. Quick rollback, when a stock
   `firmwareExe` copy is on the printer, only puts that back and leaves the MCU
   firmware alone. Both remove the early boot hook (`/usr/prog/module/driver.sh`),
   but only when it's OpenCreator's.

@@ -940,33 +940,46 @@ rollback_stock() {
     stage "Rolled back to stock; unplug the USB drive and power cycle the printer to start FlashForge's firmware"
 }
 
-# Full stock rollback: nothing from backups. FlashForge's firmwareExe and
-# newest control package (MCU firmware) come from the model's firmware
-# archive, each checked against its git blob hash. The boot logo is the
-# stock one from the OpenCreator docs, shipped in the payload: the archive's
-# kernel logo is the 800x480 splash, not the 480x800 screen logo. The control
-# package goes where a FlashForge update leaves it, with its Update flag, so
-# FlashForge's app_startup.sh flashes the boards at the next boot.
+# Full stock rollback: nothing from backups. FlashForge's newest software and
+# control packages come from the model's firmware archive, every file checked
+# against its git blob hash, and are installed as a FlashForge update (and the
+# stock-2.0 USB drive) installs them: firmwareExe, FlashForge's Klipper and its
+# printer.*.cfg includes, app_startup.sh, bin, auth and the Wi-Fi module. Only
+# the control package and firmwareExe left the printer with a firmwareExe and
+# Klipper from another release than the MCU firmware, stuck on the boot logo.
+# The kernel and library stay as they are. The boot logo is the stock one from
+# the OpenCreator docs, shipped in the payload: the archive's kernel logo is
+# the 800x480 splash, not the 480x800 screen logo. The control package goes
+# where a FlashForge update leaves it, with its Update flag, so the new
+# app_startup.sh flashes the boards at the next boot.
 ARCHIVE_OWNER=FlashForge-C5-Modding-Group
 STOCK_LOGO=$PAYLOAD/common/stock-logo.jpeg
-# archive_files PATH: "name sha size url" for a file or each file in a folder.
-archive_files() {
+STOCK_RESET_MIN_KB=${OC_STOCK_RESET_MIN_KB:-131072}
+# archive_tree: "path sha" for every file on the archive's main branch.
+archive_tree() {
     curl -fsSL -H 'Accept: application/vnd.github+json' \
-        "https://api.github.com/repos/$ARCHIVE/contents/$1?ref=main" |
+        "https://api.github.com/repos/$ARCHIVE/git/trees/main?recursive=1" |
         tr ',{}' '\n\n\n' | awk '
-            /"name":/ { n = $0; sub(/^.*"name": *"/, "", n); sub(/".*$/, "", n) }
+            /"truncated": *true/ { bad = 1 }
+            /"path":/ { p = $0; sub(/^.*"path": *"/, "", p); sub(/".*$/, "", p) }
+            /"type":/ { t = $0; sub(/^.*"type": *"/, "", t); sub(/".*$/, "", t) }
             /"sha":/ { s = $0; sub(/^.*"sha": *"/, "", s); sub(/".*$/, "", s) }
-            /"size":/ { z = $0; sub(/^.*"size": */, "", z); sub(/[^0-9].*$/, "", z) }
-            /"download_url":/ { u = $0; sub(/^.*"download_url": *"/, "", u); sub(/".*$/, "", u)
-                if (u ~ /^https:/) print n, s, z, u }'
+            /"url":/ { if (t == "blob" && p != "") print p, s; p = t = s = "" }
+            END { exit bad }'
+}
+# The release the archive's software folder holds, from its commit message.
+archive_software_version() {
+    curl -fsSL -H 'Accept: application/vnd.github+json' \
+        "https://api.github.com/repos/$ARCHIVE/commits?path=software&per_page=1" |
+        sed -n 's/.*"message": *"Update software to \([0-9][0-9.]*\).*/\1/p' | head -n 1
 }
 blob_sha() {
     { printf 'blob %s\0' "$(wc -c < "$1" | tr -d ' ')"; cat "$1"; } | sha1sum | cut -d' ' -f1
 }
-fetch_checked() {  # fetch_checked "name sha size url" DEST
-    set -- $1 "$2"
-    curl -fsSL -o "$5" "$4" || die "could not download $1 from $ARCHIVE; nothing was changed"
-    [ "$(blob_sha "$5")" = "$2" ] || die "$1 from $ARCHIVE failed its checksum; nothing was changed"
+fetch_blob() {  # fetch_blob PATH SHA DEST
+    curl -fsSL -o "$3" "https://raw.githubusercontent.com/$ARCHIVE/main/$1" ||
+        die "could not download $1 from $ARCHIVE; nothing was changed"
+    [ "$(blob_sha "$3")" = "$2" ] || die "$1 from $ARCHIVE failed its checksum; nothing was changed"
 }
 stock_reset() {
     [ -n "$DEMO_ROOT" ] || [ "$(id -u)" -eq 0 ] || die "rollback requires root"
@@ -975,46 +988,76 @@ stock_reset() {
         Creator5Pro) ARCHIVE=$ARCHIVE_OWNER/creator-5-pro-firmware-archive ;;
         *) ARCHIVE=$ARCHIVE_OWNER/creator-5-firmware-archive ;;
     esac
-    APP_STARTUP=$DEMO_ROOT/usr/prog/app_startup.sh
-    grep -q 'PROGRAM/control' "$APP_STARTUP" 2>/dev/null ||
-        die "app_startup.sh has no control update check, so the MCU firmware could not be flashed; nothing was changed"
     PROG=$DEMO_ROOT/usr/prog
     WORK=${TMPDIR:-/tmp}/stock-reset
+    data_dir=$DEMO_ROOT/usr/data
+    [ -d "$data_dir" ] || data_dir=${DEMO_ROOT:-/}
+    avail=$(free_kb "$data_dir")
+    [ -z "$avail" ] || [ "$avail" -ge "$STOCK_RESET_MIN_KB" ] ||
+        die "/usr/data needs $((STOCK_RESET_MIN_KB / 1024)) MB free for the stock files, $((avail / 1024)) MB free; nothing was changed"
     rm -rf "$WORK"
-    mkdir -p "$WORK/control"
-    progress 0 5
+    mkdir -p "$WORK"
+    progress 0 6
     stage "Downloading stock files for the $MACHINE from $ARCHIVE"
     ver=$(curl -fsSL "https://raw.githubusercontent.com/$ARCHIVE/main/software/md5sum.list" |
         sed -n 's#^[0-9a-f]*  *\./control/\([0-9][0-9.]*\)/run\.sh$#\1#p' | head -n 1) || ver=
-    files=$(archive_files control) || die "could not list $ARCHIVE/control; nothing was changed"
+    sw_ver=$(archive_software_version) || sw_ver=
+    [ -n "$sw_ver" ] || die "could not read the software version in $ARCHIVE; nothing was changed"
+    archive_tree > "$WORK/tree" && [ -s "$WORK/tree" ] ||
+        die "could not list $ARCHIVE; nothing was changed"
     for f in run.sh IAPCommand ISPCommand eBoard.hex heaterBoard.hex levelBoard.hex mainBoardGD.hex; do
-        printf '%s\n' "$files" | grep -q "^$f " || die "$ARCHIVE/control has no $f; nothing was changed"
+        grep -q "^control/$f " "$WORK/tree" || die "$ARCHIVE/control has no $f; nothing was changed"
     done
-    printf '%s\n' "$files" > "$WORK/control.list"
-    while IFS= read -r line; do
-        stage "Downloading control/${line%% *}"
-        fetch_checked "$line" "$WORK/control/${line%% *}"
-    done < "$WORK/control.list"
-    progress 1 5
-    # The stock firmwareExe OpenCreator moved aside when it activated; the
-    # archive's copy only when the printer has none.
-    if src=$(stock_firmware_exe); then
-        stage "Using FlashForge's firmwareExe saved at $src"
-        cp "$src" "$WORK/firmwareExe" || die "could not copy $src; nothing was changed"
-    else
-        line=$(archive_files software/firmwareExe | grep '^firmwareExe ') ||
-            die "no stock firmwareExe on the printer and none in $ARCHIVE; nothing was changed"
-        stage "No stock firmwareExe on the printer; downloading FlashForge's"
-        fetch_checked "$line" "$WORK/firmwareExe"
-    fi
-    [ "$(dd if="$WORK/firmwareExe" bs=1 skip=1 count=3 2>/dev/null)" = ELF ] ||
-        die "downloaded firmwareExe is not ELF; nothing was changed"
+    for f in app_startup.sh firmwareExe/firmwareExe klipper/klippy/klippy.py klipper/start.sh \
+        klipper/klipper_pri.sh 8821cu.ko; do
+        grep -q "^software/$f " "$WORK/tree" || die "$ARCHIVE/software has no $f; nothing was changed"
+    done
+    # Not installed: the camera firmware (the installer has its own step), and
+    # FlashForge's update script and its checksum list.
+    while read -r path sha; do
+        case $path in
+            software/camera/*|software/md5sum.list|software/run.sh) continue ;;
+            control/*|software/*) ;;
+            *) continue ;;
+        esac
+        stage "Downloading $path"
+        mkdir -p "$WORK/${path%/*}"
+        fetch_blob "$path" "$sha" "$WORK/$path"
+    done < "$WORK/tree"
+    progress 1 6
+    S=$WORK/software
+    [ "$(dd if="$S/firmwareExe/firmwareExe" bs=1 skip=1 count=3 2>/dev/null)" = ELF ] ||
+        die "the archive's firmwareExe is not ELF; nothing was changed"
+    grep -q "^MACHINE=$MACHINE\$" "$S/app_startup.sh" ||
+        die "the archive's app_startup.sh is for another model; nothing was changed"
+    grep -q 'PROGRAM/control' "$S/app_startup.sh" ||
+        die "the archive's app_startup.sh has no control update check, so the MCU firmware could not be flashed; nothing was changed"
     # JPEG starts FF D8 FF. Compared with dd, not od: the printer's BusyBox od
     # has no -A/-t/-N, so an od check failed for every logo.
     [ "$(dd if="$STOCK_LOGO" bs=1 count=3 2>/dev/null)" = "$(printf '\377\330\377')" ] ||
         die "the installer has no stock boot logo; nothing was changed"
-    cp "$STOCK_LOGO" "$WORK/logo.jpeg" || die "could not copy the stock boot logo; nothing was changed"
-    progress 2 5
+    progress 2 6
+
+    stage "Installing FlashForge's Klipper and printer config from software $sw_ver"
+    K=$PROG/klipper/klippy
+    rm -rf "$K/__pycache__" "$K"/*/__pycache__
+    mkdir -p "$K/extras" "$K/kinematics" "$K/chelper"
+    cp "$S"/klipper/klippy/*.py "$K/" || die "could not install FlashForge's Klipper"
+    cp -a "$S/klipper/extras/." "$K/extras/" || die "could not install Klipper's extras"
+    cp -a "$S/klipper/kinematics/." "$K/kinematics/" || die "could not install Klipper's kinematics"
+    cp -a "$S/klipper/chelper/chelper/." "$K/chelper/" || die "could not install Klipper's chelper"
+    cp "$S/klipper/klipper_pri.sh" "$S/klipper/start.sh" "$PROG/klipper/" ||
+        die "could not install Klipper's start scripts"
+    chmod 755 "$PROG/klipper/klipper_pri.sh" "$PROG/klipper/start.sh"
+    mkdir -p "$DEMO_ROOT/usr/data/config" "$PROG/modules" "$PROG/bin" "$PROG/etc"
+    cp -a "$S/klipper/config/." "$DEMO_ROOT/usr/data/config/" || die "could not install the printer config"
+    cp "$S/8821cu.ko" "$PROG/modules/8821cu.ko" || die "could not install the Wi-Fi module"
+    for f in "$S"/bin/*; do
+        cp "$f" "$PROG/bin/" && chmod 755 "$PROG/bin/${f##*/}" || die "could not install bin/${f##*/}"
+    done
+    cp "$S"/auth/* "$PROG/etc/" || die "could not install the stock login"
+    sync
+    progress 3 6
 
     stage "Staging FlashForge's control package ${ver:-(unversioned)} for the next boot"
     : > "$WORK/control/Update"
@@ -1025,26 +1068,36 @@ stock_reset() {
     # OpenCreator's own MCU flash must not run over it.
     rm -rf "$STATE_DIR/mcu-flash-pending" "$STATE_DIR/mcu-firmware.commit"
     sync
-    progress 3 5
+    progress 4 6
     stage "Restoring the stock boot logo"
-    cp "$WORK/logo.jpeg" "$PROG/logo.jpeg.new" && mv "$PROG/logo.jpeg.new" "$PROG/logo.jpeg" ||
+    cp "$STOCK_LOGO" "$PROG/logo.jpeg.new" && mv "$PROG/logo.jpeg.new" "$PROG/logo.jpeg" ||
         die "could not replace the boot logo"
-    stage "Restoring FlashForge's firmwareExe"
-    FE=$PROG/PROGRAM/software/firmwareExe
-    mkdir -p "$(dirname "$FE")"
-    cp "$WORK/firmwareExe" "$FE.new" || die "could not copy firmwareExe"
-    chmod 755 "$FE.new"
+    stage "Installing FlashForge's firmwareExe and app_startup.sh from software $sw_ver"
+    SW=$PROG/PROGRAM/software
+    # The stock boot runs the newest software/<version>; drop the others, as a
+    # FlashForge update does.
+    for d in "$SW"/[0-9]*/; do
+        [ ! -d "$d" ] || [ "${d%/}" = "$SW/$sw_ver" ] || rm -rf "${d%/}"
+    done
+    mkdir -p "$SW/$sw_ver"
+    cp "$S/firmwareExe/firmwareExe" "$SW/$sw_ver/firmwareExe" || die "could not copy firmwareExe"
+    cp "$S/firmwareExe/firmwareExe" "$SW/firmwareExe.new" || die "could not copy firmwareExe"
+    chmod 755 "$SW/$sw_ver/firmwareExe" "$SW/firmwareExe.new"
     sync
-    mv "$FE.new" "$FE" || die "could not replace firmwareExe"
+    mv "$SW/firmwareExe.new" "$SW/firmwareExe" || die "could not replace firmwareExe"
+    cp "$S/app_startup.sh" "$PROG/app_startup.sh.new" || die "could not copy app_startup.sh"
+    chmod 755 "$PROG/app_startup.sh.new"
     sync
-    progress 4 5
+    mv "$PROG/app_startup.sh.new" "$PROG/app_startup.sh" || die "could not replace app_startup.sh"
+    sync
+    progress 5 6
     [ ! -f "$INSTALL_STATE" ] || mv "$INSTALL_STATE" "$INSTALL_STATE.rolled-back"
     remove_login_hook
     remove_early_hook
     rm -rf "$WORK"
     sync
-    progress 5 5
-    stage "Rolled back to stock; the MCUs are flashed with FlashForge's firmware ${ver:-} at the next boot"
+    progress 6 6
+    stage "Rolled back to stock software $sw_ver; the MCUs are flashed with FlashForge's firmware ${ver:-} at the next boot"
 }
 
 # Frees space: print files, timelapse videos and logs, other mods' leftovers,
