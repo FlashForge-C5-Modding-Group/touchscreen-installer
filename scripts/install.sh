@@ -67,6 +67,12 @@ MIN_FREE_KB=${OC_MIN_FREE_KB:-262144}
 BACKUP_FOLDERS="usr/prog/PROGRAM/software/firmwareExe usr/prog/moonraker usr/data/opencreator
 usr/data/mainsail usr/data/fluidd usr/data/nginx usr/prog/c5-tunnel-socat
 usr/prog/logo.jpeg usr/prog/app_startup.sh usr/data/firmwareRes/camera/jpeg"
+# Everything a full rollback replaces, saved first as rollback-<date>: not
+# opencreator-<date>, which Restore backup would take for a whole backup.
+ROLLBACK_FOLDERS="usr/prog/klipper usr/data/config usr/prog/modules/8821cu.ko usr/prog/bin
+usr/prog/etc usr/prog/PROGRAM/control usr/prog/PROGRAM/software usr/prog/logo.jpeg
+usr/data/opencreator/mcu-flash-pending usr/data/opencreator/mcu-firmware.commit
+usr/prog/app_startup.sh"
 # Stock timelapse frames: already JPEG, and they can be large
 NO_GZIP_FOLDERS="usr/data/firmwareRes/camera/jpeg"
 
@@ -80,7 +86,8 @@ NEW_INSTALL_MIN_KB=${OC_NEW_INSTALL_MIN_KB:-2097152}
 stage() { printf 'STAGE %s\n' "$*"; }
 warn() { printf 'WARN %s\n' "$*"; }
 progress() { printf 'PROGRESS %s %s\n' "$1" "$2"; }
-die() { printf 'ERROR %s\n' "$*"; exit 1; }
+DIE_MSG=
+die() { DIE_MSG=$*; printf 'ERROR %s\n' "$*"; exit 1; }
 STARTUP_RECOVERY_MODE=auto
 ensure_app_startup() {
     /bin/sh "$PAYLOAD/common/recover-app-startup.sh" "$STARTUP_RECOVERY_MODE" ||
@@ -543,7 +550,7 @@ backup_one() {
     fi
     mv "$file.tmp" "$file" || die "backup failed: /$folder"
 }
-backup_folders() {
+backup_folders() {  # backup_folders [FOLDERS [NAME]]
     [ -n "$DEMO_ROOT" ] || [ "$(id -u)" -eq 0 ] || die "backup requires root"
     [ -d "$BACKUP_ROOT" ] || die "backup destination missing: $BACKUP_ROOT"
     [ -w "$BACKUP_ROOT" ] || die "backup destination is not writable"
@@ -561,7 +568,7 @@ backup_folders() {
         *[!A-Za-z0-9_./-]*) die "backup path contains unsupported characters" ;;
     esac
     stamp=$(date -u +%Y%m%dT%H%M%SZ)
-    target=$BACKUP_ROOT/opencreator-$stamp-$$
+    target=$BACKUP_ROOT/${2:-opencreator}-$stamp-$$
     mkdir "$target" || die "cannot create backup directory"
     : > "$target/absent.list"
     ensure_app_startup
@@ -983,6 +990,43 @@ fetch_blob() {  # fetch_blob PATH SHA DEST
         die "could not download $1 from $ARCHIVE; nothing was changed"
     [ "$(blob_sha "$3")" = "$2" ] || die "$1 from $ARCHIVE failed its checksum; nothing was changed"
 }
+# EXIT trap of stock_reset once it starts replacing files: after a failure,
+# puts the backup it just made back, so the printer isn't left half stock.
+undo_stock_reset() {
+    rc=$?
+    trap - EXIT
+    [ "$rc" != 0 ] || return 0
+    set +e
+    cause=${DIE_MSG:-the full rollback stopped unexpectedly}
+    stage "Full rollback stopped; putting the old files back"
+    rm -rf "$WORK"
+    failed=
+    for folder in $ROLLBACK_FOLDERS; do
+        archive=$BACKUP_TARGET/$(printf '%s' "$folder" | tr / _).tar
+        [ -f "$archive" ] || archive=$archive.gz
+        if [ -f "$archive" ]; then
+            case $archive in
+                *.gz) gunzip -t "$archive" || { failed="$failed /$folder"; continue; } ;;
+            esac
+            # Written over, not removed first: the system runs from these two
+            case $folder in
+                usr/prog/bin|usr/prog/etc) ;;
+                *) rm -rf "$DEMO_ROOT/$folder" ;;
+            esac
+            unpack "$archive" | tar -C "${DEMO_ROOT:-/}" -xf - || failed="$failed /$folder"
+        elif grep -qx "$folder" "$BACKUP_TARGET/absent.list" 2>/dev/null; then
+            rm -rf "$DEMO_ROOT/$folder"
+        fi
+    done
+    sync
+    if [ -n "$failed" ]; then
+        printf 'ERROR %s. Not everything could be put back (%s); the old files are in %s\n' \
+            "$cause" "${failed# }" "$BACKUP_TARGET"
+    else
+        printf 'ERROR %s. The old files were put back\n' "$cause"
+    fi
+    exit "$rc"
+}
 stock_reset() {
     [ -n "$DEMO_ROOT" ] || [ "$(id -u)" -eq 0 ] || die "rollback requires root"
     detect_model || die "unsupported or undetected printer model"
@@ -1038,6 +1082,8 @@ stock_reset() {
     # has no -A/-t/-N, so an od check failed for every logo.
     [ "$(dd if="$STOCK_LOGO" bs=1 count=3 2>/dev/null)" = "$(printf '\377\330\377')" ] ||
         die "the installer has no stock boot logo; nothing was changed"
+    backup_folders "$ROLLBACK_FOLDERS" rollback
+    trap undo_stock_reset EXIT
     progress 2 6
 
     stage "Installing FlashForge's Klipper and printer config from software $sw_ver"
@@ -1092,6 +1138,7 @@ stock_reset() {
     sync
     mv "$PROG/app_startup.sh.new" "$PROG/app_startup.sh" || die "could not replace app_startup.sh"
     sync
+    trap - EXIT
     progress 5 6
     [ ! -f "$INSTALL_STATE" ] || mv "$INSTALL_STATE" "$INSTALL_STATE.rolled-back"
     remove_login_hook
@@ -1163,13 +1210,11 @@ set_serial() {
     serial_valid "$new" || die "A serial number is 4 to 32 letters, digits or dashes; nothing was changed"
     old=$(read_serial)
     if [ -f "$DEVICE_CONFIG" ]; then
-        if [ -d "$BACKUP_ROOT" ] && [ -w "$BACKUP_ROOT" ]; then
-            copy=$BACKUP_ROOT/device_config.conf.$(date -u +%Y%m%dT%H%M%SZ)
-            cp "$DEVICE_CONFIG" "$copy" || die "could not back up device_config.conf; nothing was changed"
-            stage "Saved the old device_config.conf to $copy"
-        else
-            warn "No writable backup drive: device_config.conf was not backed up"
-        fi
+        [ -d "$BACKUP_ROOT" ] && [ -w "$BACKUP_ROOT" ] ||
+            die "No writable backup drive for the old device_config.conf; nothing was changed"
+        copy=$BACKUP_ROOT/device_config.conf.$(date -u +%Y%m%dT%H%M%SZ)
+        cp "$DEVICE_CONFIG" "$copy" || die "could not back up device_config.conf; nothing was changed"
+        stage "Saved the old device_config.conf to $copy"
     else
         mkdir -p "$(dirname "$DEVICE_CONFIG")"
     fi
@@ -1296,6 +1341,58 @@ system_info() {
         printf 'INFOFILE %s\n' "$info_file"
     fi
 }
+# Logs, configs and system details as one support-<date>.tar.gz on the backup
+# drive, for a printer whose web UI and SSH don't come up. Needs nothing of
+# OpenCreator's. Collected on the drive, not in RAM (256 MB printers).
+redact() {  # passwords, tokens and URLs that carry them, as support-zip.sh does
+    sed -E 's/^([[:space:]]*[A-Za-z_]*(url|password|token|secret|key|psk)[A-Za-z_]*[[:space:]]*[:=]).*/\1 <removed>/I'
+}
+support_logs() {
+    [ -d "$BACKUP_ROOT" ] && [ -w "$BACKUP_ROOT" ] || die "The USB drive isn't writable, so the logs weren't saved"
+    name=support-$(date -u +%Y%m%dT%H%M%SZ)
+    work=$BACKUP_ROOT/$name
+    mkdir -p "$work/logs" "$work/config" || die "could not write to the USB drive; the logs weren't saved"
+    stage "Collecting logs"
+    klipper=$DEMO_ROOT/usr/data/opencreator/klipper
+    for f in "$klipper"/logs/*.log "$DEMO_ROOT"/usr/data/logs/*.log "$DEMO_ROOT"/tmp/*.log \
+        "$BACKUP_ROOT/opencreator-installer.log" "$BACKUP_ROOT"/opencreator-installer.[1-5].log \
+        "$BACKUP_ROOT/../runFirmwareExe.log"; do
+        [ -f "$f" ] || continue
+        # The printer's copies of earlier installer runs: the drive's are enough
+        case $f in "$DEMO_ROOT"/usr/data/logs/opencreator-installer.*.log) continue ;; esac
+        case $f in
+            "$BACKUP_ROOT"/*) to=usb_${f##*/} ;;
+            *) to=$(printf '%s' "${f#"$DEMO_ROOT"/}" | tr / _) ;;
+        esac
+        tail -c 2000000 "$f" | redact > "$work/logs/$to" || true
+    done
+    stage "Collecting configs"
+    for f in "$klipper"/config/*.cfg "$klipper"/config/*.conf "$klipper"/config/AFC/*.cfg \
+        "$klipper"/config/AFC/AFC.var.unit "$klipper"/config/ace/*.cfg \
+        "$DEMO_ROOT/usr/prog/app_startup.sh" "$INSTALL_STATE" "$INSTALL_STATE.rolled-back"; do
+        [ -f "$f" ] || continue
+        redact < "$f" > "$work/config/$(printf '%s' "${f#"$DEMO_ROOT"/}" | tr / _)" || true
+    done
+    (system_info) > /dev/null 2>&1 || true
+    cp "$BACKUP_ROOT/system-info.txt" "$work/" 2>/dev/null || true
+    for cmd in date "uname -a" "df -h" free mount "ps w" dmesg \
+        "ls -l $DEMO_ROOT/usr/prog $DEMO_ROOT/usr/prog/PROGRAM $DEMO_ROOT/usr/prog/PROGRAM/software $DEMO_ROOT/usr/prog/PROGRAM/control"; do
+        printf '=== %s\n' "$cmd"
+        $cmd || true
+    done > "$work/system.txt" 2>&1 || true
+    stage "Packing the logs"
+    out=$work.tar.gz
+    tar -C "$BACKUP_ROOT" -cf - "$name" 2>/dev/null | gzip -c > "$out.tmp" || true
+    rm -rf "$work"
+    if ! gunzip -c "$out.tmp" 2>/dev/null | tar -tf - 2>/dev/null | grep -q "^$name/system.txt$"; then
+        rm -f "$out.tmp"
+        die "could not save the logs; is the USB drive full?"
+    fi
+    mv "$out.tmp" "$out"
+    sync
+    printf 'LOGFILE %s\n' "$out"
+    stage "Logs saved to $out"
+}
 
 case "$ACTION" in
     check) check ;;
@@ -1309,6 +1406,7 @@ case "$ACTION" in
     restore) restore_backup ;;
     emmc-expand) emmc_expand ;;
     sysinfo) system_info ;;
+    support-logs) support_logs ;;
     serial-set) set_serial ;;
     model-set) set_model ;;
     *) die "unknown action" ;;

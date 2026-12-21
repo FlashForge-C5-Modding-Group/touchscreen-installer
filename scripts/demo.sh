@@ -71,6 +71,9 @@ case "$1" in
     restore)
         for i in 1 2 3; do echo "PROGRESS $i 3"; echo "STAGE Simulating restore step $i"; sleep 1; done
         echo 'STAGE Demo restore complete, no changes made' ;;
+    rollback|stock-reset)
+        for i in 1 2 3; do echo "PROGRESS $i 3"; echo "STAGE Simulating rollback step $i"; sleep 1; done
+        echo 'STAGE Demo rollback complete, no changes made' ;;
     cleanup)
         for i in 1 2 3; do echo "PROGRESS $i 3"; echo "STAGE Simulating cleanup step $i"; sleep 1; done
         echo 'STAGE Demo cleanup complete, no changes made' ;;
@@ -88,6 +91,10 @@ case "$1" in
         echo 'INFO OpenCreator|0.2.0, soc'
         echo 'INFO IP address|wlan0 192.168.1.42'
         echo 'INFOFILE /tmp/opencreator-installer-demo/system-info.txt' ;;
+    support-logs)
+        echo 'STAGE Collecting logs'; sleep 1
+        echo 'LOGFILE /tmp/opencreator-installer-demo/support-20260101T000000Z.tar.gz'
+        echo 'STAGE Logs saved (demo, nothing written)' ;;
     serial-set)
         sleep 1
         case $OC_SERIAL in

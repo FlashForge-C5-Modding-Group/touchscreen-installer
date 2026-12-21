@@ -68,4 +68,11 @@ for bad in "" abc "SN 0001" "SN;reboot" 123456789012345678901234567890123; do
     printf '[DEVICE]\nserial_num=KEEP0001\n' | cmp -s - "$conf" || fail "'$bad' changed the file"
 done
 
+# No drive to back the old file up to: nothing changes.
+printf '[DEVICE]\nserial_num=KEEP0001\n' > "$conf"
+rm -rf "$backup"
+if backend serial-set SNMQ0003; then fail "serial-set ran without a backup drive"; fi
+grep -q '^ERROR No writable backup drive' "$TEST_DIR/out" || fail "no error without a backup drive"
+printf '[DEVICE]\nserial_num=KEEP0001\n' | cmp -s - "$conf" || fail "serial changed without a backup"
+
 printf 'test_serial_number passed\n'

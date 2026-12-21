@@ -155,6 +155,12 @@ done
 [ ! -e "$root/usr/prog/PROGRAM/control/1.3.0" ] || fail "old control package left in place"
 [ -f "$root/usr/prog/PROGRAM/control/1.3.1/Update" ] || fail "control package not flagged for update"
 [ -f "$root/usr/data/opencreator/install.json.rolled-back" ] || fail "install record not moved"
+# What it replaced is on the drive, under a name Restore backup doesn't pick up.
+set -- "$TEST_DIR/backup"/rollback-*
+[ -d "$1" ] || fail "no backup of the replaced files"
+gunzip -c "$1/usr_prog_klipper.tar.gz" | tar -xOf - usr/prog/klipper/klippy/klippy.py | grep -q 'old klippy' ||
+    fail "the old Klipper is not in the backup"
+[ -z "$(ls -d "$TEST_DIR/backup"/opencreator-* 2>/dev/null)" ] || fail "rollback backup would be restored as a full one"
 ! grep -q '^software/camera/\|^software/run.sh$\|^kernel/' "$TEST_DIR/fetched" ||
     fail "camera, FlashForge's updater or the kernel downloaded"
 
@@ -166,5 +172,36 @@ if run_reset; then fail "stock-reset passed with a tampered download"; fi
 grep -q "bed_mesh.py from .* failed its checksum" "$TEST_DIR/out" || { cat "$TEST_DIR/out" >&2; fail "no checksum error"; }
 [ "$(cd "$root" && find . -type f | sort | xargs md5sum)" = "$before" ] ||
     fail "a failed download changed the printer"
+
+printf '%s\n' "archive bed_mesh" > "$files/software/klipper/extras/bed_mesh.py"
+
+# Without a writable drive for the backup, nothing changes.
+make_printer
+before=$(cd "$root" && find . -type f | sort | xargs md5sum)
+mv "$TEST_DIR/backup" "$TEST_DIR/backup.away"
+if run_reset; then fail "stock-reset ran without a backup drive"; fi
+mv "$TEST_DIR/backup.away" "$TEST_DIR/backup"
+[ "$(cd "$root" && find . -type f | sort | xargs md5sum)" = "$before" ] ||
+    fail "stock-reset without a backup drive changed the printer"
+
+# A failure halfway (here: the boot logo can't be replaced, after Klipper and
+# the control package were) puts everything back.
+make_printer
+mkdir -p "$root/usr/data/opencreator/mcu-flash-pending"
+printf 'pending\n' > "$root/usr/data/opencreator/mcu-flash-pending/flash.sh"
+before=$(cd "$root" && find . -type f | sort | xargs md5sum)
+cat > "$bin/mv" <<'EOF'
+#!/bin/sh
+case "$*" in *logo.jpeg.new*) exit 1 ;; esac
+exec /usr/bin/mv "$@"
+EOF
+chmod 755 "$bin/mv"
+if run_reset; then fail "stock-reset passed with a failing mv"; fi
+rm -f "$bin/mv" "$root/usr/prog/logo.jpeg.new"
+grep -q "^STAGE Staging FlashForge's control package" "$TEST_DIR/out" || fail "failed before anything was replaced"
+grep -q '^ERROR could not replace the boot logo. The old files were put back$' "$TEST_DIR/out" ||
+    { cat "$TEST_DIR/out" >&2; fail "no put back message"; }
+after=$(cd "$root" && find . -type f | sort | xargs md5sum)
+[ "$after" = "$before" ] || { printf '%s\n---\n%s\n' "$before" "$after" >&2; fail "a failed rollback left files changed"; }
 
 printf 'test_stock_reset passed\n'

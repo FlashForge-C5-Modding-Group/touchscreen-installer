@@ -18,10 +18,12 @@ enum page { PAGE_WELCOME, PAGE_CHECK, PAGE_MODE, PAGE_WEB, PAGE_TOUCHSCREEN, PAG
             PAGE_RUNNING, PAGE_DONE, PAGE_ERROR, PAGE_RESTORE, PAGE_KERNEL,
             PAGE_INSTALLED, PAGE_ROLLBACK, PAGE_UPDATE, PAGE_OFFLINE, PAGE_WIFI_PASS,
             PAGE_TUNNEL_WARN, PAGE_CLEANUP, PAGE_HELIX_WARN, PAGE_EMMC,
-            PAGE_TOOLS, PAGE_SYSINFO, PAGE_SERIAL_WARN, PAGE_SERIAL, PAGE_MODEL };
+            PAGE_TOOLS, PAGE_SYSINFO, PAGE_SERIAL_WARN, PAGE_SERIAL, PAGE_MODEL,
+            PAGE_FULL_ROLLBACK };
 static enum page page_now;
 static enum page cleanup_from;  /* the page Clean up storage was opened from */
 static enum page tools_from;    /* the start page Tools was opened from */
+static enum page restore_from;  /* where Restore backup was opened from */
 static const char *payload_path, *backup_path, *script_path;
 static const char *mode = "soc", *web = "fluidd";
 static const char *touchscreen = "yes";
@@ -82,6 +84,9 @@ static struct info_row info_rows[16];
 static int info_count;
 static bool info_loaded, info_ok;
 static char info_file[256];
+/* The support-logs result (LOGFILE or its ERROR line), on the same page. */
+static char logs_message[256];
+static bool logs_error;
 static char serial_now[40];
 static bool serial_known, serial_error;
 static char serial_message[200];
@@ -124,7 +129,12 @@ static int space_mb;
 static char warn_text[1024];
 static char log_text[12288];
 static size_t log_len;
+/* Earlier runs' logs kept beside the current one, .1 the newest. */
+#define OC_OLD_LOGS 20
 static FILE *log_files[2];
+/* Where to find the log afterwards, for the Log screen and the error pages. */
+static const char *log_where = "";
+static lv_obj_t *log_where_label;
 
 #define OC_COLOR_BG       0x11151c
 #define OC_COLOR_CARD     0x1c2430
@@ -178,6 +188,7 @@ static const char *page_icon(enum page p)
     case PAGE_SYSINFO: return LV_SYMBOL_LIST;
     case PAGE_SERIAL: return LV_SYMBOL_EDIT;
     case PAGE_SERIAL_WARN:
+    case PAGE_FULL_ROLLBACK:
     case PAGE_MODEL: return LV_SYMBOL_WARNING;
     case PAGE_UPDATE: return LV_SYMBOL_UPLOAD;
     case PAGE_OFFLINE:
@@ -308,15 +319,41 @@ static void log_line(const char *line)
 /* The log on the USB drive (FAT, page cache) is fsync'd so it survives the
  * drive being pulled or the printer being switched off after an error; the
  * copy on /usr/data (mounted with sync) is written through immediately. */
+/* Every run starts a new opencreator-installer.log: the last run's becomes
+ * opencreator-installer.1.log and so on, and the oldest is dropped. Numbered,
+ * not dated: without internet the printer's clock can be wrong. */
+static void rotate_logs(const char *dir)
+{
+    char from[512], to[512];
+    snprintf(from, sizeof(from), "%s/opencreator-installer.log", dir);
+    if (access(from, F_OK) != 0) return;
+    snprintf(to, sizeof(to), "%s/opencreator-installer.%d.log", dir, OC_OLD_LOGS);
+    unlink(to);
+    for (int i = OC_OLD_LOGS - 1; i >= 0; i--) {
+        if (i > 0) snprintf(from, sizeof(from), "%s/opencreator-installer.%d.log", dir, i);
+        else snprintf(from, sizeof(from), "%s/opencreator-installer.log", dir);
+        snprintf(to, sizeof(to), "%s/opencreator-installer.%d.log", dir, i + 1);
+        rename(from, to);   /* a missing number is only a gap */
+    }
+}
+
 static void open_log_file(void)
 {
     char path[512];
+    rotate_logs(backup_path);
+#ifndef OC_DEMO
+    rotate_logs("/usr/data/logs");
+#endif
     snprintf(path, sizeof(path), "%s/opencreator-installer.log", backup_path);
     log_files[0] = fopen(path, "a");
+    bool on_usb = log_files[0] != NULL;
     if (!log_files[0]) log_files[0] = fopen("/tmp/opencreator-installer.log", "a");
 #ifndef OC_DEMO
     log_files[1] = fopen("/usr/data/logs/opencreator-installer.log", "a");
 #endif
+    log_where = on_usb ? "The log is on the USB drive: opencreator/backups/opencreator-installer.log"
+              : log_files[1] ? "The log is on the printer: /usr/data/logs/opencreator-installer.log"
+              : "The log could not be saved: the USB drive isn't writable.";
 }
 
 static void clear_buttons(void)
@@ -413,6 +450,8 @@ static void start_action(const char *action)
         info_loaded = info_ok = false;
         info_file[0] = '\0';
         set_status("Reading the printer...");
+    } else if (strcmp(action, "support-logs") == 0) {
+        set_status("Collecting logs...");
     } else if (strcmp(action, "serial-set") == 0) {
         set_status("Saving the serial number...");
     } else if (strcmp(action, "model-set") == 0) {
@@ -585,17 +624,28 @@ static void action_button(lv_event_t *event)
         demo_root = NULL; unsetenv("OC_SKIP_BACKUP"); start_action("reconfigure");
     } else if (strcmp(action, "home") == 0) show_page(PAGE_INSTALLED);
     else if (strcmp(action, "back") == 0) show_page(PAGE_MODE);
-    else if (strcmp(action, "restore-confirm") == 0) show_page(PAGE_RESTORE);
-    else if (strcmp(action, "rollback-confirm") == 0) show_page(PAGE_ROLLBACK);
+    else if (strcmp(action, "restore-confirm") == 0) { restore_from = page_now; show_page(PAGE_RESTORE); }
+    else if (strcmp(action, "restore-back") == 0) show_page(restore_from);
+    else if (strcmp(action, "recover-open") == 0) show_page(PAGE_ROLLBACK);
+    else if (strcmp(action, "stock-reset-confirm") == 0) show_page(PAGE_FULL_ROLLBACK);
     else if (strcmp(action, "rollback") == 0) { demo_root = NULL; start_action("rollback"); }
     else if (strcmp(action, "stock-reset") == 0) { demo_root = NULL; start_action("stock-reset"); }
     else if (strcmp(action, "tools-open") == 0) { tools_from = page_now; show_page(PAGE_TOOLS); }
     else if (strcmp(action, "tools-back") == 0) show_page(tools_from);
     else if (strcmp(action, "tools") == 0) show_page(PAGE_TOOLS);
-    else if (strcmp(action, "sysinfo-open") == 0) show_page(PAGE_SYSINFO);
-    else if (strcmp(action, "sysinfo-refresh") == 0) {
+    else if (strcmp(action, "sysinfo-open") == 0) {
+        logs_message[0] = '\0';
+        show_page(PAGE_SYSINFO);
+    } else if (strcmp(action, "sysinfo-refresh") == 0) {
         if (child_pid > 0) return;
+        logs_message[0] = '\0';
         info_loaded = false;
+        show_page(PAGE_SYSINFO);
+    } else if (strcmp(action, "support-logs") == 0) {
+        if (child_pid > 0) return;
+        snprintf(logs_message, sizeof(logs_message), "Saving the logs to the USB drive...");
+        logs_error = false;
+        start_action("support-logs");
         show_page(PAGE_SYSINFO);
     } else if (strcmp(action, "serial-open") == 0) {
         show_page(PAGE_SERIAL_WARN);
@@ -631,6 +681,7 @@ static void action_button(lv_event_t *event)
     else if (strcmp(action, "restart") == 0) {
         demo_root = NULL; show_page(PAGE_CHECK); start_action("check");
     } else if (strcmp(action, "log-open") == 0) {
+        lv_label_set_text_static(log_where_label, log_where);
         lv_obj_clear_flag(log_panel, LV_OBJ_FLAG_HIDDEN);
         refresh_log_view();
     } else if (strcmp(action, "log-close") == 0) {
@@ -666,7 +717,8 @@ static lv_obj_t *add_button(const char *text, const char *action)
                      strcmp(action, "touch-helix") == 0 || strcmp(action, "helix-back") == 0 ||
                      strcmp(action, "tunnel-back") == 0 ||
                      strcmp(action, "home") == 0 || strcmp(action, "recovery") == 0 ||
-                     strcmp(action, "rollback-confirm") == 0 || strcmp(action, "start") == 0 ||
+                     strcmp(action, "recover-open") == 0 || strcmp(action, "start") == 0 ||
+                     strcmp(action, "restore-back") == 0 ||
                      strcmp(action, "rollback") == 0 ||
                      strcmp(action, "restore-confirm") == 0 || strcmp(action, "touch-back") == 0 ||
                      strcmp(action, "install-nobackup") == 0 ||
@@ -755,6 +807,13 @@ static const char *touch_name(const char *value)
     if (strcmp(value, "yes") == 0) return "GrumpyScreen";
     if (strcmp(value, "helix") == 0) return "HelixScreen";
     return "None";
+}
+
+/* Restore backup and the rollbacks to stock, behind one button on the start pages. */
+static void add_recover_button(void)
+{
+    if (backup_found[0] || model_known)
+        add_button(LV_SYMBOL_LOOP "  Restore or rollback", "recover-open");
 }
 
 /* Tools (system information, serial number, Clean up storage) on the start pages. */
@@ -979,7 +1038,7 @@ static void show_page(enum page next)
     /* Pages whose keyboard or warning covers the status line. */
     if (next == PAGE_WIFI_PASS || next == PAGE_SERIAL || next == PAGE_SERIAL_WARN ||
         next == PAGE_MODEL || next == PAGE_HELIX_WARN || next == PAGE_TUNNEL_WARN ||
-        next == PAGE_CLEANUP || next == PAGE_EMMC)
+        next == PAGE_CLEANUP || next == PAGE_EMMC || next == PAGE_FULL_ROLLBACK)
         lv_obj_add_flag(status_label, LV_OBJ_FLAG_HIDDEN);
     else lv_obj_clear_flag(status_label, LV_OBJ_FLAG_HIDDEN);
     if (start_page) lv_obj_clear_flag(quit_button, LV_OBJ_FLAG_HIDDEN);
@@ -1090,7 +1149,7 @@ static void show_page(enum page next)
         set_title(next, "Tools");
         lv_label_set_text(body_label,
             "System information shows the printer's model, serial number, RAM, storage and "
-            "versions, and saves them to the USB drive.\n\n"
+            "versions. It can also save the printer's logs to the USB drive.\n\n"
             "Serial number sets the one the stock firmware reports, for example after a mod "
             "or a repair reset it. It's on the label on the back of the printer.\n\n"
             "Printer model switches the printer between Creator 5 and Creator 5 Pro, for "
@@ -1158,7 +1217,9 @@ static void show_page(enum page next)
         if (!info_loaded && child_pid < 0) start_action("sysinfo");
         {
             static char body[320];
-            if (!info_loaded)
+            if (logs_message[0])
+                snprintf(body, sizeof(body), "%s", logs_message);
+            else if (!info_loaded)
                 snprintf(body, sizeof(body), "Reading the printer...");
             else if (!info_ok)
                 snprintf(body, sizeof(body), "Not everything could be read: open the Log for details.");
@@ -1167,7 +1228,7 @@ static void show_page(enum page next)
             else
                 snprintf(body, sizeof(body), "The USB drive isn't writable, so this wasn't saved to it.");
             lv_label_set_text(body_label, body);
-            if (info_loaded && !info_ok)
+            if (logs_message[0] ? logs_error : info_loaded && !info_ok)
                 lv_obj_set_style_text_color(body_label, lv_color_hex(OC_COLOR_DANGER), 0);
         }
         lv_obj_clean(info_list);
@@ -1182,6 +1243,7 @@ static void show_page(enum page next)
         }
         add_button("Back", "tools");
         add_button(LV_SYMBOL_REFRESH "  Refresh", "sysinfo-refresh");
+        add_button(LV_SYMBOL_SAVE "  Save logs to USB", "support-logs");
         break;
     case PAGE_SERIAL:
         set_title(next, "Serial number");
@@ -1244,7 +1306,7 @@ static void show_page(enum page next)
             add_button("Change setup", "change-setup");
             add_button("Update without backup", "update-nobackup");
             add_button(LV_SYMBOL_UPLOAD "  Back up and update", "update");
-            if (model_known) add_button(LV_SYMBOL_REFRESH "  Rollback to stock", "rollback-confirm");
+            add_recover_button();
             add_tools_button();
         }
         break;
@@ -1266,8 +1328,7 @@ static void show_page(enum page next)
         add_button("Update Configs", "update-configs");
         /* The same update as an available one, for re-applying it. */
         add_button(LV_SYMBOL_REFRESH "  Update again", "update");
-        if (backup_found[0]) add_button(LV_SYMBOL_LOOP "  Restore backup", "restore-confirm");
-        if (model_known) add_button(LV_SYMBOL_REFRESH "  Rollback to stock", "rollback-confirm");
+        add_recover_button();
         add_tools_button();
         break;
     case PAGE_MODE:
@@ -1287,10 +1348,7 @@ static void show_page(enum page next)
         else if (update_available && model_known) add_button("Back", "update-home");
         add_button("On printer SoC", "soc");
         add_button("Tunneled", "tunnel");
-        if (backup_found[0] && !installed_same)
-            add_button(LV_SYMBOL_LOOP "  Restore backup", "restore-confirm");
-        if (model_known && !installed_same)
-            add_button(LV_SYMBOL_REFRESH "  Rollback to stock", "rollback-confirm");
+        if (!installed_same) add_recover_button();
         add_tools_button();
         break;
     case PAGE_WEB:
@@ -1418,26 +1476,43 @@ static void show_page(enum page next)
                      "the copies in:\n%s\nMCU firmware is not rolled back.", backup_found);
             lv_label_set_text(body_label, buf);
         }
-        add_button("Back", "back");
+        add_button("Back", "restore-back");
         add_button("Restore now", "restore");
         break;
     case PAGE_ROLLBACK:
-        set_title(next, "Roll back to stock?");
-        {
-            static char buf[1024];
-            snprintf(buf, sizeof(buf),
-                     "Full rollback downloads FlashForge's newest firmware for this model and "
-                     "installs it: firmwareExe, Klipper and its config, the boot logo and the MCU "
-                     "firmware; at the next boot the stock firmware flashes the MCUs, which takes "
-                     "a few minutes.%s%s%s "
-                     "OpenCreator's files stay on the printer; install again to go back.",
-                     stock_found[0] ? "\nQuick rollback only puts FlashForge's firmwareExe back, from:\n" : "",
-                     stock_found, stock_found[0] ? "\nand leaves the MCU firmware as it is." : "");
-            lv_label_set_text(body_label, buf);
-        }
+        set_title(next, "Restore or roll back");
+        lv_label_set_text_fmt(body_label, "%s%s%s",
+            backup_found[0]
+                ? "Restore backup puts back the files saved in the newest backup on the USB drive. "
+                  "The MCU firmware stays as it is. You're asked again first.\n\n" : "",
+            model_known && stock_found[0]
+                ? "Quick rollback only puts FlashForge's firmwareExe back, from the copy on the "
+                  "printer. The boot logo and MCU firmware stay as they are.\n\n" : "",
+            model_known
+                ? "Full rollback downloads FlashForge's newest firmware for this model and "
+                  "installs it: firmwareExe, Klipper and its config, the boot logo and the MCU "
+                  "firmware, which is flashed at the next boot (a few minutes). The files it "
+                  "replaces are saved to the USB drive first. OpenCreator's files stay on the "
+                  "printer; install again to go back." : "");
         add_button("Back", "start");
-        if (stock_found[0]) add_button("Quick rollback", "rollback");
-        add_button(LV_SYMBOL_DOWNLOAD "  Full rollback", "stock-reset");
+        if (backup_found[0]) add_button(LV_SYMBOL_LOOP "  Restore backup", "restore-confirm");
+        if (model_known && stock_found[0]) add_button("Quick rollback", "rollback");
+        if (model_known) add_button(LV_SYMBOL_DOWNLOAD "  Full rollback", "stock-reset-confirm");
+        break;
+    case PAGE_FULL_ROLLBACK:
+        set_title(next, "Really go back to stock?");
+        lv_label_set_text_fmt(body_label,
+            "This installs FlashForge's newest firmware for the %s. OpenCreator stops "
+            "running: no Klipper web interface, GrumpyScreen or HelixScreen, only "
+            "FlashForge's own screen and app.\n\n"
+            "To use OpenCreator again you have to run the whole install again.", model_name());
+        lv_label_set_text_static(notice_label,
+            LV_SYMBOL_WARNING "  Do not power off while it runs, or during the next boot while "
+            "the boards are flashed. Losing power then can leave the printer unable to start. "
+            "Do you want to continue?");
+        lv_obj_clear_flag(notice_label, LV_OBJ_FLAG_HIDDEN);
+        add_button("No, go back", "recover-open");
+        add_confirm_button(LV_SYMBOL_DOWNLOAD "  Yes, roll back", "stock-reset");
         break;
     case PAGE_CLEANUP:
         set_title(next, "Clean up storage?");
@@ -1575,21 +1650,22 @@ static void show_page(enum page next)
                         : rolling_back ? "Rollback stopped"
                         : cleaning ? "Cleanup stopped" : "Installation stopped");
         if (emmc_running) {
-            lv_label_set_text(body_label, "OpenCreator itself is installed. Open the log to see "
-                              "how far the expansion got before you power cycle the printer.");
+            lv_label_set_text_fmt(body_label, "OpenCreator itself is installed. Open the log to see "
+                              "how far the expansion got before you power cycle the printer.\n\n%s", log_where);
             add_button("Start over", "restart");
             break;
         }
         if (mcu_forceable && strcmp(current_action, "install") == 0) {
-            lv_label_set_text(body_label, "The MCU firmware package on the USB drive failed its checksum, so "
+            lv_label_set_text_fmt(body_label, "The MCU firmware package on the USB drive failed its checksum, so "
                               "nothing was flashed. Flash anyway checks every firmware file inside the "
                               "package and stops if any is damaged. Otherwise extract the release to "
-                              "the drive again and start over.");
+                              "the drive again and start over.\n\n%s", log_where);
             add_button("Start over", "restart");
             add_button("Flash anyway", "install-force-mcu");
             break;
         }
-        lv_label_set_text(body_label, "No later stages were run. Open the log for details and check the backup before retrying.");
+        lv_label_set_text_fmt(body_label, "No later stages were run. Open the log for details and check the "
+                              "backup before retrying.\n\n%s", log_where);
         add_button("Start over", "restart");
         if (backup_found[0] && strcmp(current_action, "install") == 0 && !demo_root)
             add_button(LV_SYMBOL_LOOP "  Restore backup", "restore-confirm");
@@ -1661,6 +1737,10 @@ static void process_line(char *line)
         snprintf(model_message, sizeof(model_message), "%.190s", line + 6);
         model_error = line[0] == 'E';
     }
+    if (strncmp(line, "ERROR ", 6) == 0 && strcmp(current_action, "support-logs") == 0) {
+        snprintf(logs_message, sizeof(logs_message), "%.250s", line + 6);
+        logs_error = true;
+    }
     if (strncmp(line, "ERROR ", 6) == 0 && strcmp(current_action, "serial-set") == 0) {
         snprintf(serial_message, sizeof(serial_message), "%.190s", line + 6);
         serial_error = true;
@@ -1675,6 +1755,11 @@ static void process_line(char *line)
         }
     } else if (strncmp(line, "INFOFILE ", 9) == 0) {
         snprintf(info_file, sizeof(info_file), "%.250s", line + 9);
+    } else if (strncmp(line, "LOGFILE ", 8) == 0) {
+        const char *base = strrchr(line + 8, '/');
+        snprintf(logs_message, sizeof(logs_message),
+                 "Logs saved. On the USB drive, open the opencreator folder, then backups:\n%.120s",
+                 base ? base + 1 : line + 8);
     } else if (strncmp(line, "SERIAL", 6) == 0 && (line[6] == ' ' || line[6] == '\0')) {
         snprintf(serial_now, sizeof(serial_now), "%.39s", line[6] ? line + 7 : "");
         serial_known = true;
@@ -1778,6 +1863,14 @@ static void poll_child(void)
         info_ok = ok;
         set_status("");
         if (page_now == PAGE_SYSINFO || page_now == PAGE_SERIAL) show_page(page_now);
+    } else if (strcmp(current_action, "support-logs") == 0) {
+        if (!ok && !logs_error) {
+            snprintf(logs_message, sizeof(logs_message),
+                     "Could not save the logs. Open the Log for details.");
+            logs_error = true;
+        }
+        set_status("");
+        if (page_now == PAGE_SYSINFO) show_page(PAGE_SYSINFO);
     } else if (strcmp(current_action, "serial-set") == 0) {
         if (ok) {
             snprintf(serial_message, sizeof(serial_message),
@@ -1883,7 +1976,12 @@ static void build_log_panel(lv_obj_t *screen, uint32_t width, uint32_t height)
     lv_label_set_text(title, LV_SYMBOL_LIST "  Installer log");
     lv_obj_set_style_text_color(title, lv_color_white(), 0);
     lv_obj_set_style_text_font(title, &lv_font_montserrat_24, 0);
-    lv_obj_align(title, LV_ALIGN_TOP_LEFT, 30, 22);
+    lv_obj_align(title, LV_ALIGN_TOP_LEFT, 30, 12);
+
+    log_where_label = lv_label_create(log_panel);
+    lv_label_set_text(log_where_label, "");
+    lv_obj_set_style_text_color(log_where_label, lv_color_hex(OC_COLOR_TEXT), 0);
+    lv_obj_align(log_where_label, LV_ALIGN_TOP_LEFT, 30, 47);
 
     lv_obj_t *close = make_button(log_panel, LV_SYMBOL_CLOSE "  Close", "log-close",
                                   true, 130, 44);

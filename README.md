@@ -284,19 +284,25 @@ and removes itself. On a stock 8 GB eMMC nothing is offered.
 - **Progress bar and elapsed time** while installing or restoring.
 - **Log viewer**: the Log button (top right) shows all backend output. The
   same output is appended, timestamped, to `BACKUP_DIR/opencreator-installer.log`
-  (or `/tmp/opencreator-installer.log` if that is not writable).
+  (or `/tmp/opencreator-installer.log` if that is not writable), with a copy in
+  `/usr/data/logs`. Each run starts a new file; the 20 runs before it are kept
+  as `opencreator-installer.1.log` (the newest) to `.20.log`. The Log screen
+  and the error pages say where it is.
 - **Reinstall notice**: when `firmwareExe` is back to stock on a printer that
   has had OpenCreator, the installer says it will reinstall and goes to the full
   install, as an update wouldn't bring the launcher back. That install drops
   `mcu-firmware.commit`, so the MCUs are flashed even when the marker says
   they're current: stock firmware may have been put back on them.
 - **Restore backup**: when a previous OpenCreator backup exists (the one in
-  `install.json`, otherwise the newest `BACKUP_DIR/opencreator-*`), the mode
-  page and the error page after a failed install offer to restore it. Folders
+  `install.json`, otherwise the newest `BACKUP_DIR/opencreator-*`), the start
+  pages' **Restore or rollback** button and the error page after a failed
+  install offer to restore it, after a confirmation. Folders
   that did not exist at backup time (listed in `absent.list`) are removed.
   MCU firmware is not rolled back.
-- **Rollback to stock**: offered on the start pages once the model is known.
-  Full rollback (`stock-reset`) uses no backup archive. It downloads the
+- **Rollback to stock**: behind the same **Restore or rollback** button, once
+  the model is known. Full rollback asks again on a warning page with a
+  countdown first.
+  Full rollback (`stock-reset`) needs no earlier backup. It downloads the
   newest `software` and `control` folders for the model from
   `creator-5-pro-firmware-archive` or `creator-5-firmware-archive` and installs
   them as a FlashForge update (and the stock-2.0 USB drive) does: firmwareExe
@@ -309,7 +315,10 @@ and removes itself. On a stock 8 GB eMMC nothing is offered.
   printer on the boot logo, so they always come together. The camera firmware,
   kernel and library are not changed. It needs 128 MB free on `/usr/data`.
   Every file is checked against its git blob hash from the GitHub API before
-  anything changes. It also puts back the stock boot logo
+  anything changes. Then everything it replaces (`ROLLBACK_FOLDERS`) is saved
+  to `BACKUP_DIR/rollback-<time>`, a name Restore backup ignores; without a
+  writable drive it stops there. If a later step fails, those files are put
+  back. It also puts back the stock boot logo
   (`payload/common/stock-logo.jpeg`, the same 480x800 image as the OpenCreator
   docs; the archive's rootfs `etc/logo.jpeg` is the 800x480 kernel splash). The
   control folder (MCU firmware, flash tools and FlashForge's `run.sh`) replaces
@@ -334,8 +343,12 @@ and removes itself. On a stock 8 GB eMMC nothing is offered.
   `/usr/data/firmwareRes/config/device_config.conf`, where the stock
   firmwareExe keeps it, and leaves the file's other lines alone. It takes 4 to
   32 letters, digits or dashes, and copies the old file to
-  `BACKUP_DIR/device_config.conf.<time>` first. A warning page with a
-  countdown comes before the serial number can be edited.
+  `BACKUP_DIR/device_config.conf.<time>` first; if it can't, nothing changes.
+  A warning page with a countdown comes before the serial number can be edited.
+  **Save logs to USB** (`support-logs`), on the System information page, packs
+  the logs, the configs (passwords, tokens and URLs removed), the system
+  information and `dmesg` into `BACKUP_DIR/support-<time>.tar.gz`. It uses
+  nothing of OpenCreator's, so it works when the printer doesn't start.
   Printer model (`model-set`, `OC_MODEL=Creator5` or `Creator5Pro`), behind
   its own warning and countdown, switches `MACHINE`, `PID` and the USB update
   file name in `/usr/prog/app_startup.sh` (and its OpenCreator legacy copy and
@@ -364,6 +377,7 @@ Lines written by `scripts/install.sh` and payload scripts:
 | `INFO label\|value`    | A System information row                   |
 | `INFOFILE path`        | Where System information was saved         |
 | `SERIAL value`         | The current serial number (empty: not set) |
+| `LOGFILE path`         | Where the logs were saved                  |
 
 ## Touch input
 
