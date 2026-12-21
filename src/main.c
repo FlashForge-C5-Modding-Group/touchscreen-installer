@@ -1078,8 +1078,8 @@ static void show_page(enum page next)
     case PAGE_HELIX_WARN:
         set_title(next, no_helix ? "HelixScreen on a 256 MB printer" : "HelixScreen: limited support");
         lv_label_set_text(body_label, no_helix
-            ? "This printer has only 256 MB of RAM. HelixScreen needs about 60 MB more than "
-              "GrumpyScreen, and with Klipper and Moonraker running there's little to spare. "
+            ? "This printer has only 256 MB of RAM. HelixScreen is the heavier screen "
+              "and, with Klipper and Moonraker running, there's little to spare. "
               "It's installed from its newest release, using its build for the FlashForge AD5X."
             : "HelixScreen is installed from its newest release, betas included, using its "
               "build for the FlashForge AD5X, which has the same chip.");
@@ -1088,10 +1088,8 @@ static void show_page(enum page next)
               "printer can freeze for minutes and stop a print with an MCU shutdown. "
               "HelixScreen is not supported on 256 MB printers, and you will not get support "
               "for problems it causes. Install it anyway?"
-            : LV_SYMBOL_WARNING "  HelixScreen is not fully supported on the Creator 5: it "
-              "uses a lot of the printer's CPU and memory, which Klipper needs too, so a print "
-              "may stop with \"Timer too close\". You will not get full support for it. Do you "
-              "accept this?");
+            : LV_SYMBOL_WARNING "  HelixScreen is not fully supported on the Creator 5. "
+              "You will not get full support for it. Do you accept this?");
         lv_obj_clear_flag(notice_label, LV_OBJ_FLAG_HIDDEN);
         add_button("Back", "helix-back");
         if (no_helix)

@@ -354,8 +354,8 @@ reverted_to_stock() {
           [ -f "$STATE_DIR/firmwareExe.stock" ]; }
 }
 # Some Creator 5 units have 512 MB, some 256 MB (MemTotal about 470 MB
-# or 225 MB). HelixScreen needs about 60 MB more than GrumpyScreen, which a
-# 256 MB unit running Klipper and Moonraker can barely spare: the app warns
+# or 225 MB). HelixScreen is the heavier screen, and a
+# 256 MB unit running Klipper and Moonraker has little to spare: the app warns
 # (NOHELIX) and asks again, but installs it when the user insists.
 HELIX_MIN_KB=393216
 mem_kb() {

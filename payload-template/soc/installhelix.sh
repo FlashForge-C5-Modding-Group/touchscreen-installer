@@ -1,7 +1,7 @@
 #!/bin/sh
 # Installs HelixScreen's MIPS build (static binaries for the Ingenic SoC) from
-# its newest GitHub release that has one, betas included. Only the 1.1
-# prereleases ship it, so Moonraker's updater has to follow the beta channel.
+# its newest GitHub release that has one, betas included. Stable 1.1.x
+# releases ship it too; Moonraker's updater follows the beta channel by choice.
 set -eu
 : "${OC_PAYLOAD:?}"
 : "${OC_BACKUP:?}"
@@ -28,7 +28,7 @@ if [ -x "$destination/bin/helix-screen" ] &&
     grep -q "\"version\": *\"$tag\"" "$destination/release_info.json" 2>/dev/null; then
     echo "STAGE HelixScreen $tag already installed"
 else
-    # About 60 MB: downloaded to /usr/data, as /tmp is in RAM.
+    # About 45 MB: downloaded to /usr/data, as /tmp is in RAM.
     work="$DEMO_ROOT/usr/data/.helixscreen-install"
     rm -rf "$work"
     mkdir -p "$work"
@@ -74,8 +74,7 @@ if [ -f "$GRUMPY" ] && [ -x "$GRUMPY" ]; then
 fi
 
 # Moonraker's "web" type reads release_info.json (shipped in the release).
-# It must follow the beta channel: stable releases have no MIPS build, so on
-# stable it finds no asset to update with.
+# It follows the beta channel, so the updater offers betas as well as stable releases.
 MOONRAKER_CONF=$DEMO_ROOT/usr/data/opencreator/klipper/config/moonraker.conf
 if [ "${OC_MODE:-}" = soc ] && [ -f "$MOONRAKER_CONF" ]; then
     if ! grep -q '^\[update_manager helixscreen\]' "$MOONRAKER_CONF"; then

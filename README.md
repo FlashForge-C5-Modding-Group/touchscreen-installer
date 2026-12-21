@@ -17,9 +17,8 @@ The flow is:
    touchscreen UI: GrumpyScreen (recommended), HelixScreen or none. With tunnel
    mode and GrumpyScreen, the finish page says to set `host` under `[moonraker]`
    in `/usr/data/grumpyscreen/grumpyscreen.cfg` to the SBC; HelixScreen's setup
-   wizard asks for the SBC's address itself. HelixScreen has limited support: it
-   uses a lot of the printer's CPU and memory, so Klipper can stop a print with
-   "Timer too close". A warning page says so before you accept it.
+   wizard asks for the SBC's address itself. HelixScreen has limited support. A
+   warning page says so before you accept it.
 4. Back up `/usr/prog/PROGRAM/software/firmwareExe` (the only file changed in
    FlashForge's program folder), `/usr/prog/moonraker`, `/usr/data/opencreator`,
    `/usr/data/mainsail`, `/usr/data/fluidd`, `/usr/data/nginx` and
@@ -413,10 +412,10 @@ requirements would build numpy from source on the printer. Both modes have
 touchscreen was chosen: it downloads the latest GrumpyScreen release and checks
 that it is an ELF binary. `31-install-helixscreen.sh` runs `soc/installhelix.sh`
 for HelixScreen: it takes the newest release, betas included, of its MIPS
-build (static binaries; only the 1.1 prereleases ship it), unpacks it to
+build (static binaries; stable 1.1.x releases ship it too), unpacks it to
 `/usr/data/helixscreen`, keeps its settings over an update, and adds it to
 Moonraker's update manager on the beta channel, moving an existing entry off
-`stable` (stable releases have no MIPS build, so the updater finds nothing). Only one of the two
+`stable`. Only one of the two
 runs: each step turns the other one off by clearing its executable bit, as
 Update Configs does. Everything except the MCU firmware package (a
 release input on the drive) is downloaded during the install. A missing
