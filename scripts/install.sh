@@ -61,8 +61,8 @@ if [ -z "$DEMO_ROOT" ]; then
 fi
 STATE_DIR=${OC_STATE_DIR:-"$DEMO_ROOT/usr/data/opencreator"}
 INSTALL_STATE=$STATE_DIR/install.json
-INSTALLER_VERSION=0.1.18
-INSTALLER_RELEASE="Public Beta 0.1.18"
+INSTALLER_VERSION=0.2.0
+INSTALLER_RELEASE="Public Beta 0.2.0"
 MIN_FREE_KB=${OC_MIN_FREE_KB:-262144}
 BACKUP_FOLDERS="usr/prog/PROGRAM/software/firmwareExe usr/prog/moonraker usr/data/opencreator
 usr/data/mainsail usr/data/fluidd usr/data/nginx usr/prog/c5-tunnel-socat
@@ -354,7 +354,8 @@ reverted_to_stock() {
           [ -f "$STATE_DIR/firmwareExe.stock" ]; }
 }
 # Some Creator 5 units have 512 MB, some 256 MB (MemTotal about 470 MB
-# or 225 MB). HelixScreen needs about 60 MB more than GrumpyScreen, which a
+# or 225 MB). HelixScreen may use up to 60 MB more than GrumpyScreen during
+# memory-heavy tasks, which a
 # 256 MB unit running Klipper and Moonraker can barely spare: the app warns
 # (NOHELIX) and asks again, but installs it when the user insists.
 HELIX_MIN_KB=393216
@@ -368,8 +369,9 @@ helix_ok() {
 }
 # HelixScreen on a 256 MB unit: allowed (the app warned and the user insisted,
 # or an earlier install recorded it), but noted in the log.
+# Tunneled, Klipper and Moonraker run on the SBC, so HelixScreen fits in 256 MB.
 gate_helix() {
-    if [ "$TOUCHSCREEN" = helix ] && ! helix_ok; then
+    if [ "$TOUCHSCREEN" = helix ] && [ "$MODE" = soc ] && ! helix_ok; then
         warn "HelixScreen on a $(($(mem_kb) / 1024)) MB printer: not recommended; it may run the printer out of memory."
     fi
 }
@@ -1139,6 +1141,162 @@ cleanup_storage() {
     stage "Cleanup complete: $(( (after - before) / 1024 )) MB freed, $(( after / 1024 )) MB free"
 }
 
+# The printer's serial number: firmwareExe keeps it as serial_num under
+# [DEVICE] in this INI file (with the print hours under [WORK_MINUTES]).
+DEVICE_CONFIG=$DEMO_ROOT/usr/data/firmwareRes/config/device_config.conf
+read_serial() {
+    [ -f "$DEVICE_CONFIG" ] || return 0
+    awk '{ sub(/\r$/, "") }
+        /^\[/ { section = $0; next }
+        section == "[DEVICE]" && /^serial_num=/ { sub(/^serial_num=/, ""); print; exit }' "$DEVICE_CONFIG"
+}
+# Letters, digits and dashes, as on the label on the back of the printer.
+serial_valid() {
+    case $1 in ''|*[!A-Za-z0-9-]*) return 1 ;; esac
+    [ ${#1} -ge 4 ] && [ ${#1} -le 32 ]
+}
+# Sets serial_num to OC_SERIAL, keeping every other line of the file. The old
+# file is copied to the backup drive first.
+set_serial() {
+    [ -n "$DEMO_ROOT" ] || [ "$(id -u)" -eq 0 ] || die "editing the serial number requires root"
+    new=${OC_SERIAL:-}
+    serial_valid "$new" || die "A serial number is 4 to 32 letters, digits or dashes; nothing was changed"
+    old=$(read_serial)
+    if [ -f "$DEVICE_CONFIG" ]; then
+        if [ -d "$BACKUP_ROOT" ] && [ -w "$BACKUP_ROOT" ]; then
+            copy=$BACKUP_ROOT/device_config.conf.$(date -u +%Y%m%dT%H%M%SZ)
+            cp "$DEVICE_CONFIG" "$copy" || die "could not back up device_config.conf; nothing was changed"
+            stage "Saved the old device_config.conf to $copy"
+        else
+            warn "No writable backup drive: device_config.conf was not backed up"
+        fi
+    else
+        mkdir -p "$(dirname "$DEVICE_CONFIG")"
+    fi
+    { [ ! -f "$DEVICE_CONFIG" ] || cat "$DEVICE_CONFIG"; } | awk -v sn="$new" '
+        { line = $0; sub(/\r$/, "", line) }
+        line ~ /^\[/ {
+            if (section == "[DEVICE]" && !done) { print "serial_num=" sn; done = 1 }
+            section = line; print; next
+        }
+        section == "[DEVICE]" && line ~ /^serial_num=/ {
+            if (!done) print "serial_num=" sn
+            done = 1; next
+        }
+        { print }
+        END {
+            if (done) exit
+            if (section != "[DEVICE]") print "[DEVICE]"
+            print "serial_num=" sn
+        }' > "$DEVICE_CONFIG.tmp" || die "could not write device_config.conf; nothing was changed"
+    mv "$DEVICE_CONFIG.tmp" "$DEVICE_CONFIG"
+    sync
+    [ "$(read_serial)" = "$new" ] || die "device_config.conf does not hold the new serial number"
+    printf 'SERIAL %s\n' "$new"
+    stage "Serial number set: ${old:-none} -> $new. The stock firmware reads it at the next start"
+}
+# The model is MACHINE and PID in the stock boot scripts; the installer,
+# OpenCreator's startup (printer.model.cfg) and FlashForge's updates all read
+# it there. model-set switches every copy to OC_MODEL, along with the USB
+# update file name app_startup.sh looks for, after copying each to the drive.
+MODEL_SCRIPTS="usr/prog/app_startup.sh usr/prog/app_startup.sh.opencreator-legacy
+usr/prog/PROGRAM/runFirmwareExe.sh"
+set_model() {
+    [ -n "$DEMO_ROOT" ] || [ "$(id -u)" -eq 0 ] || die "changing the model requires root"
+    new=${OC_MODEL:-}
+    case $new in
+        Creator5) new_pid=0028 ;;
+        Creator5Pro) new_pid=0029 ;;
+        *) die "Unknown model '$new': it is Creator5 or Creator5Pro; nothing was changed" ;;
+    esac
+    detect_model || die "The current model could not be detected; nothing was changed"
+    old=$MACHINE
+    [ "$old" != "$new" ] || { stage "This printer is already a $new; nothing was changed"; return 0; }
+    [ -d "$BACKUP_ROOT" ] && [ -w "$BACKUP_ROOT" ] ||
+        die "No writable backup drive for the old boot scripts; nothing was changed"
+    stamp=$(date -u +%Y%m%dT%H%M%SZ)
+    model_abort() {
+        for f in $MODEL_SCRIPTS; do rm -f "$DEMO_ROOT/$f.oc-model"; done
+        die "$1; nothing was changed"
+    }
+    set --
+    for f in $MODEL_SCRIPTS; do
+        path=$DEMO_ROOT/$f
+        [ -f "$path" ] && grep -q '^[[:space:]]*MACHINE=' "$path" || continue
+        cp "$path" "$BACKUP_ROOT/$(basename "$f").$stamp" || model_abort "could not back up $f"
+        sed -e "s/^\([[:space:]]*\)MACHINE=[A-Za-z0-9]*/\1MACHINE=$new/" \
+            -e "s/^\([[:space:]]*\)PID=[0-9]*/\1PID=$new_pid/" \
+            -e "s#/Creator5Pro-\*\.tgz#/$new-*.tgz#g" \
+            -e "s#/Creator5-\*\.tgz#/$new-*.tgz#g" "$path" > "$path.oc-model" ||
+            model_abort "could not write $f"
+        set -- "$@" "$f"
+    done
+    [ $# -gt 0 ] || die "No boot script declares the model; nothing was changed"
+    # Every copy is written before any replaces its original, so a failure
+    # above leaves the printer as it was.
+    for f in "$@"; do
+        path=$DEMO_ROOT/$f
+        [ ! -x "$path" ] || chmod 755 "$path.oc-model"
+        mv "$path.oc-model" "$path"
+        stage "Set $new (PID $new_pid) in /$f; the old copy is $BACKUP_ROOT/$(basename "$f").$stamp"
+    done
+    sync
+    detect_model && [ "$MACHINE" = "$new" ] || die "The boot script does not declare $new after the change"
+    printf 'MODEL %s %s\n' "$MACHINE" "$PID"
+    stage "Model changed from $old to $new. Restart the printer to use it"
+}
+# Model, serial number, RAM, storage and versions, as INFO label|value lines,
+# also written to the backup drive as system-info.txt.
+system_info() {
+    info_file=
+    if [ -d "$BACKUP_ROOT" ] && [ -w "$BACKUP_ROOT" ]; then
+        info_file=$BACKUP_ROOT/system-info.txt
+        printf 'OpenCreator %s, %s\n\n' "$INSTALLER_RELEASE" "$(date -u '+%Y-%m-%d %H:%M UTC')" > "$info_file.tmp"
+    fi
+    info() {
+        printf 'INFO %s|%s\n' "$1" "$2"
+        [ -z "$info_file" ] || printf '%s: %s\n' "$1" "$2" >> "$info_file.tmp"
+    }
+    if detect_model; then info Model "$MACHINE (PID $PID)"; else info Model unknown; fi
+    serial=$(read_serial)
+    printf 'SERIAL %s\n' "$serial"
+    info "Serial number" "${serial:-not set}"
+    kb=$(mem_kb)
+    if [ -n "$kb" ]; then
+        if [ "$kb" -ge "$HELIX_MIN_KB" ]; then size=512; else size=256; fi
+        info RAM "$size MB ($((kb / 1024)) MB usable)"
+    fi
+    sectors=$(cat /sys/class/block/mmcblk0/size 2>/dev/null) || sectors=
+    [ -z "$sectors" ] || info eMMC "$(((sectors + 976562) / 1953125)) GB ($((sectors / 2048)) MB)"
+    data_dir=$DEMO_ROOT/usr/data
+    [ -d "$data_dir" ] || data_dir=${DEMO_ROOT:-/}
+    df -kP "$data_dir" 2>/dev/null | awk 'NR == 2 { printf "%d MB free of %d MB\n", $4 / 1024, $2 / 1024 }' > "${TMPDIR:-/tmp}/oc-df.$$"
+    space=$(cat "${TMPDIR:-/tmp}/oc-df.$$"); rm -f "${TMPDIR:-/tmp}/oc-df.$$"
+    [ -z "$space" ] || info /usr/data "$space"
+    detect_ff_version
+    info "FlashForge firmware" "$FF_VERSION"
+    kernel_supported || true
+    info "Kernel package" "$KERNEL_PACKAGE"
+    flashed=$(head -n 1 "$STATE_DIR/mcu-firmware.commit" 2>/dev/null) || flashed=
+    info "MCU firmware" "${flashed:-FlashForge's}"
+    if [ -f "$INSTALL_STATE" ]; then
+        info OpenCreator "$(state_value installer_version), $(state_value mode)"
+    else
+        info OpenCreator "not installed"
+    fi
+    addresses=$(ip -4 -o addr show scope global 2>/dev/null |
+        awk '{ sub(/\/.*/, "", $4); printf "%s%s %s", n++ ? ", " : "", $2, $4 }') || addresses=
+    [ -n "$addresses" ] || addresses=$(ifconfig 2>/dev/null |
+        awk '/^[^ \t]/ { dev = $1 } /inet addr:/ { sub(/addr:/, "", $2)
+             if ($2 != "127.0.0.1") printf "%s%s %s", n++ ? ", " : "", dev, $2 }') || addresses=
+    info "IP address" "${addresses:-none}"
+    if [ -n "$info_file" ]; then
+        mv "$info_file.tmp" "$info_file"
+        sync
+        printf 'INFOFILE %s\n' "$info_file"
+    fi
+}
+
 case "$ACTION" in
     check) check ;;
     rollback) rollback_stock ;;
@@ -1150,5 +1308,8 @@ case "$ACTION" in
     wifi-connect) wifi_connect ;;
     restore) restore_backup ;;
     emmc-expand) emmc_expand ;;
+    sysinfo) system_info ;;
+    serial-set) set_serial ;;
+    model-set) set_model ;;
     *) die "unknown action" ;;
 esac

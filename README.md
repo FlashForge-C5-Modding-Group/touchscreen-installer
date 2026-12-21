@@ -11,15 +11,17 @@ The flow is:
 2. Choose installation on the printer SoC or tunnel mode. Tunnel mode first shows
    a warning: read the OpenCreator docs (OpenCreator for SBC) and have an SBC with
    USB gadget mode, or the printer won't work. **I understand** unlocks after
-   30 seconds (`OC_TUNNEL_WAIT` in `src/main.c`). It's skipped when the install
+   15 seconds (`OC_TUNNEL_WAIT` in `src/main.c`). It's skipped when the install
    record already says tunneled.
-3. In SoC mode, choose Fluidd (recommended) or Mainsail. In both modes, choose the
+3. In SoC mode, choose Fluidd or Mainsail. In both modes, choose the
    touchscreen UI: GrumpyScreen (recommended), HelixScreen or none. With tunnel
    mode and GrumpyScreen, the finish page says to set `host` under `[moonraker]`
    in `/usr/data/grumpyscreen/grumpyscreen.cfg` to the SBC; HelixScreen's setup
-   wizard asks for the SBC's address itself. HelixScreen has limited support: it
-   uses a lot of the printer's CPU and memory, so Klipper can stop a print with
-   "Timer too close". A warning page says so before you accept it.
+   wizard asks for the SBC's address itself. On 256 MB printers in SoC mode
+   HelixScreen is marked not recommended and has a warning page (see 256 MB
+   units below); on 512 MB printers, and in tunnel mode, where Klipper and
+   Moonraker run on the SBC, the page only notes that it isn't the recommended
+   option and full support for it may not be possible.
 4. Back up `/usr/prog/PROGRAM/software/firmwareExe` (the only file changed in
    FlashForge's program folder), `/usr/prog/moonraker`, `/usr/data/opencreator`,
    `/usr/data/mainsail`, `/usr/data/fluidd`, `/usr/data/nginx` and
@@ -253,10 +255,13 @@ and removes itself. On a stock 8 GB eMMC nothing is offered.
 - **Preflight warnings**: `check` warns about less than 256 MB free on
   `/usr/data` or the backup drive (`OC_MIN_FREE_KB` overrides the threshold),
   a missing or read-only backup destination, and missing installer scripts.
-- **256 MB units**: `check` prints `MEMORY <MB>` and, under 384 MB, `NOHELIX`:
+- **256 MB units**: `check` prints `MEMORY <MB>` and, under 384 MB, `NOHELIX`.
+  In SoC mode (not tunneled, where Klipper runs on the SBC)
   HelixScreen is labelled *not recommended*, and its warning page says it may
-  freeze the printer or stop a print with an MCU shutdown and isn't supported
-  there, with a countdown before *Install anyway*. If the user insists, it's
+  freeze the printer or stop a print with an MCU shutdown, may leave no room
+  for plugins, and that OpenCreator may give no support for it there, with a
+  5 s countdown before
+  *Install anyway*. If the user insists, it's
   installed; `install.sh` notes it in the log. `OC_MEM_KB` overrides the
   detected `MemTotal`.
 - **Backups**: each folder is compressed while it's written to the USB drive
@@ -320,6 +325,24 @@ and removes itself. On a stock 8 GB eMMC nothing is offered.
   timelapse frames. It can be large, so it's archived without gzip (JPEGs
   don't compress). If the backup drive doesn't have room for it plus 10 MB,
   it's skipped with a warning, and Restore backup leaves that folder alone.
+- **Tools**: the start pages' Tools button opens System information, Serial
+  number, Printer model and Clean up storage. System information (`sysinfo`) lists the model,
+  serial number, RAM, eMMC, free space on `/usr/data`, the FlashForge firmware,
+  kernel package, MCU firmware, OpenCreator version and IP addresses, and saves
+  them to `BACKUP_DIR/system-info.txt`. Serial number (`serial-set`, the new
+  value in `OC_SERIAL`) sets `serial_num` under `[DEVICE]` in
+  `/usr/data/firmwareRes/config/device_config.conf`, where the stock
+  firmwareExe keeps it, and leaves the file's other lines alone. It takes 4 to
+  32 letters, digits or dashes, and copies the old file to
+  `BACKUP_DIR/device_config.conf.<time>` first. A warning page with a
+  countdown comes before the serial number can be edited.
+  Printer model (`model-set`, `OC_MODEL=Creator5` or `Creator5Pro`), behind
+  its own warning and countdown, switches `MACHINE`, `PID` and the USB update
+  file name in `/usr/prog/app_startup.sh` (and its OpenCreator legacy copy and
+  `/usr/prog/PROGRAM/runFirmwareExe.sh`, where present), after copying each to
+  `BACKUP_DIR`. OpenCreator then loads that model's config at its next start
+  (`printer.model.cfg`), and Full rollback downloads that model's firmware;
+  FlashForge's firmwareExe stays the old model's until then.
 - **Reboot now** button once installation or restore completes.
 
 ### Backend output protocol
@@ -338,6 +361,9 @@ Lines written by `scripts/install.sh` and payload scripts:
 | `NOHELIX`              | Under 384 MB of RAM: HelixScreen warned against |
 | `EMMC disk free`       | Bigger eMMC with unallocated GB: ask to expand |
 | `EMMCREBOOT`           | Expansion finishes at the next start       |
+| `INFO label\|value`    | A System information row                   |
+| `INFOFILE path`        | Where System information was saved         |
+| `SERIAL value`         | The current serial number (empty: not set) |
 
 ## Touch input
 
@@ -369,6 +395,12 @@ make sdl
 
 Run from the project root. The SDL binary is compiled with `OC_DEMO` and
 always uses `scripts/demo.sh`, so it cannot invoke the real install backend.
+
+Where no SDL window can open (WSL without WSLg, a headless machine),
+`tools/vnc-demo.sh` runs the SDL build on a virtual display and serves it to a
+browser at `http://localhost:6080/vnc.html`, using Xvfb, x11vnc and noVNC. The
+demo's `OC_DEMO_*` variables pass through, for example
+`OC_DEMO_256=1 tools/vnc-demo.sh` for a 256 MB printer.
 
 `make mips32` uses the Ingenic xburst2 toolchain (r6.0.0, GCC 12.1, glibc
 2.33), the same one the stock kernel was built with. Extract

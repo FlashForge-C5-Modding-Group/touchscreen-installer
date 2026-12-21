@@ -3,7 +3,8 @@
 # writes is a /tmp marker for the demo Wi-Fi connection.
 # OC_DEMO_OFFLINE=1 starts without internet (the Wi-Fi screens); the demo
 # networks accept any 8 to 63 character password. OC_DEMO_INSTALLED=0.0.7.9
-# shows the up-to-date screen.
+# shows the up-to-date screen. OC_DEMO_256=1 is a 256 MB printer (HelixScreen
+# not recommended, with its warning page).
 DEMO_ONLINE=/tmp/opencreator-demo-online
 case "$1" in
     check)
@@ -14,13 +15,19 @@ case "$1" in
             echo 'KERNEL OK 2.0.7'
         fi
         echo 'STAGE Demo mode: no printer files will be changed'
+        if [ "${OC_DEMO_256:-0}" = 1 ]; then
+            echo 'MEMORY 225'
+            echo 'NOHELIX'
+        else
+            echo 'MEMORY 470'
+        fi
         echo 'WARN Demo warning: backup drive has 120 MB free'
         echo 'BACKUP /tmp/opencreator-installer-demo/opencreator-20260101T000000Z-1'
         # OC_DEMO_INSTALLED=<version>: a previous install of that version
         # (this installer's version shows the up-to-date screen).
         if [ -n "${OC_DEMO_INSTALLED:-}" ]; then
-            echo "VERSION ${OC_DEMO_VERSION:-0.1.18}"
-            echo "RELEASE Public Beta 0.1.18"
+            echo "VERSION ${OC_DEMO_VERSION:-0.2.0}"
+            echo "RELEASE Public Beta 0.2.0"
             echo "PREVIOUS $OC_DEMO_INSTALLED soc fluidd yes"
         fi
         if [ "${OC_DEMO_OFFLINE:-0}" = 1 ] && [ ! -e "$DEMO_ONLINE" ]; then
@@ -67,5 +74,38 @@ case "$1" in
     cleanup)
         for i in 1 2 3; do echo "PROGRESS $i 3"; echo "STAGE Simulating cleanup step $i"; sleep 1; done
         echo 'STAGE Demo cleanup complete, no changes made' ;;
+    sysinfo)
+        sleep 1
+        echo "INFO Model|${OC_MACHINE:-Creator5Pro} (PID ${OC_PID:-0029})"
+        echo 'SERIAL SNMQDEMO0001'
+        echo 'INFO Serial number|SNMQDEMO0001'
+        echo 'INFO RAM|512 MB (470 MB usable)'
+        echo 'INFO eMMC|8 GB (7456 MB)'
+        echo 'INFO /usr/data|3120 MB free of 5640 MB'
+        echo 'INFO FlashForge firmware|1.9.9'
+        echo 'INFO Kernel package|2.0.7'
+        echo 'INFO MCU firmware|0e7985bd2'
+        echo 'INFO OpenCreator|0.2.0, soc'
+        echo 'INFO IP address|wlan0 192.168.1.42'
+        echo 'INFOFILE /tmp/opencreator-installer-demo/system-info.txt' ;;
+    serial-set)
+        sleep 1
+        case $OC_SERIAL in
+            ''|*[!A-Za-z0-9-]*) echo 'ERROR A serial number is 4 to 32 letters, digits or dashes; nothing was changed'; exit 1 ;;
+        esac
+        if [ ${#OC_SERIAL} -lt 4 ] || [ ${#OC_SERIAL} -gt 32 ]; then
+            echo 'ERROR A serial number is 4 to 32 letters, digits or dashes; nothing was changed'; exit 1
+        fi
+        echo "SERIAL $OC_SERIAL"
+        echo "STAGE Serial number set: SNMQDEMO0001 -> $OC_SERIAL (demo, nothing written)" ;;
+    model-set)
+        sleep 1
+        case $OC_MODEL in
+            Creator5) pid=0028 ;;
+            Creator5Pro) pid=0029 ;;
+            *) echo "ERROR Unknown model '$OC_MODEL'"; exit 1 ;;
+        esac
+        echo "MODEL $OC_MODEL $pid"
+        echo "STAGE Model changed to $OC_MODEL (demo, nothing written). Restart the printer to use it" ;;
     *) echo 'ERROR Unknown demo action'; exit 1 ;;
 esac

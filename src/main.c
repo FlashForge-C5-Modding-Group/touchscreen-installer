@@ -17,9 +17,11 @@
 enum page { PAGE_WELCOME, PAGE_CHECK, PAGE_MODE, PAGE_WEB, PAGE_TOUCHSCREEN, PAGE_READY,
             PAGE_RUNNING, PAGE_DONE, PAGE_ERROR, PAGE_RESTORE, PAGE_KERNEL,
             PAGE_INSTALLED, PAGE_ROLLBACK, PAGE_UPDATE, PAGE_OFFLINE, PAGE_WIFI_PASS,
-            PAGE_TUNNEL_WARN, PAGE_CLEANUP, PAGE_HELIX_WARN, PAGE_EMMC };
+            PAGE_TUNNEL_WARN, PAGE_CLEANUP, PAGE_HELIX_WARN, PAGE_EMMC,
+            PAGE_TOOLS, PAGE_SYSINFO, PAGE_SERIAL_WARN, PAGE_SERIAL, PAGE_MODEL };
 static enum page page_now;
 static enum page cleanup_from;  /* the page Clean up storage was opened from */
+static enum page tools_from;    /* the start page Tools was opened from */
 static const char *payload_path, *backup_path, *script_path;
 static const char *mode = "soc", *web = "fluidd";
 static const char *touchscreen = "yes";
@@ -69,9 +71,26 @@ static struct wifi_net wifi_nets[15];
 static int wifi_count;
 static bool wifi_scanned;
 static char wifi_ssid[64], wifi_error[200], wifi_current[64];
-static lv_obj_t *wifi_list, *wifi_ta, *wifi_kb, *wifi_back, *wifi_button;
+static lv_obj_t *wifi_list, *wifi_ta, *wifi_back, *wifi_button;
+/* One on-screen keyboard, for the Wi-Fi password and the serial number. */
+static lv_obj_t *keyboard;
+/* Tools: system information (the sysinfo action's INFO label|value lines,
+ * also saved to the drive as INFOFILE) and the serial number (SERIAL, set
+ * with serial-set). */
+struct info_row { char label[32]; char value[96]; };
+static struct info_row info_rows[16];
+static int info_count;
+static bool info_loaded, info_ok;
+static char info_file[256];
+static char serial_now[40];
+static bool serial_known, serial_error;
+static char serial_message[200];
+/* The model-set result (its last STAGE or ERROR line), shown on the model page. */
+static char model_message[200];
+static bool model_error;
+static lv_obj_t *info_list, *serial_ta, *serial_back;
 /* Tunneled asks for this long on its warning, unless already tunneled. */
-#define OC_TUNNEL_WAIT 30
+#define OC_TUNNEL_WAIT 15
 static char machine[32] = "unknown";
 static bool model_known;
 static char backup_found[512];
@@ -87,6 +106,12 @@ static bool update_available;
 static bool space_low;
 /* Under 384 MB of RAM (a 256 MB unit, NOHELIX): HelixScreen isn't offered. */
 static bool no_helix;
+/* HelixScreen is only warned against on a 256 MB printer that runs Klipper
+ * itself: tunneled, Klipper and Moonraker are on the SBC and the RAM is free. */
+static bool helix_low_memory(void)
+{
+    return no_helix && strcmp(mode, "soc") == 0;
+}
 /* A bigger eMMC than stock with unallocated space (EMMC, at the end of an
  * install or Update Configs): PAGE_EMMC asks before the done page. */
 static bool emmc_offer, emmc_reboot, emmc_after_reconfigure;
@@ -149,6 +174,11 @@ static const char *page_icon(enum page p)
     case PAGE_RESTORE:
     case PAGE_ROLLBACK: return LV_SYMBOL_LOOP;
     case PAGE_CLEANUP: return LV_SYMBOL_TRASH;
+    case PAGE_TOOLS: return LV_SYMBOL_SETTINGS;
+    case PAGE_SYSINFO: return LV_SYMBOL_LIST;
+    case PAGE_SERIAL: return LV_SYMBOL_EDIT;
+    case PAGE_SERIAL_WARN:
+    case PAGE_MODEL: return LV_SYMBOL_WARNING;
     case PAGE_UPDATE: return LV_SYMBOL_UPLOAD;
     case PAGE_OFFLINE:
     case PAGE_WIFI_PASS: return LV_SYMBOL_WIFI;
@@ -161,6 +191,17 @@ static const char *model_name(void)
     if (strcmp(machine, "Creator5Pro") == 0) return "Creator 5 Pro";
     if (strcmp(machine, "Creator5") == 0) return "Creator 5";
     return "Unknown model";
+}
+
+/* The model Printer model switches to: the other one of the two. */
+static const char *other_machine(void)
+{
+    return strcmp(machine, "Creator5Pro") == 0 ? "Creator5" : "Creator5Pro";
+}
+
+static const char *other_model_name(void)
+{
+    return strcmp(machine, "Creator5Pro") == 0 ? "Creator 5" : "Creator 5 Pro";
 }
 
 static void set_title(enum page p, const char *text)
@@ -367,6 +408,15 @@ static void start_action(const char *action)
         set_status("Scanning for Wi-Fi networks...");
     } else if (strcmp(action, "wifi-connect") == 0) {
         wifi_error[0] = '\0';
+    } else if (strcmp(action, "sysinfo") == 0) {
+        info_count = 0;
+        info_loaded = info_ok = false;
+        info_file[0] = '\0';
+        set_status("Reading the printer...");
+    } else if (strcmp(action, "serial-set") == 0) {
+        set_status("Saving the serial number...");
+    } else if (strcmp(action, "model-set") == 0) {
+        set_status("Changing the printer model...");
     } else if (strcmp(action, "check") == 0) {
         online = true;
         warn_text[0] = '\0';
@@ -429,9 +479,36 @@ static void wifi_pick(lv_event_t *event)
     show_page(PAGE_WIFI_PASS);
 }
 
-static void wifi_keyboard(lv_event_t *event)
+/* Writes the typed serial number (serial-set checks it again); like the
+ * Wi-Fi password, it reaches the backend through the environment. */
+static void save_serial(const char *serial)
+{
+    if (child_pid > 0) return;
+    /* The field only takes letters, digits and dashes, up to 32. */
+    if (strlen(serial) < 4) {
+        snprintf(serial_message, sizeof(serial_message),
+                 "A serial number is 4 to 32 letters, digits or dashes.");
+        serial_error = true;
+        show_page(PAGE_SERIAL);
+        return;
+    }
+    setenv("OC_SERIAL", serial, 1);
+    snprintf(serial_message, sizeof(serial_message), "Saving %.32s...", serial);
+    serial_error = false;
+    lv_label_set_text(body_label, serial_message);
+    lv_obj_set_style_text_color(body_label, lv_color_hex(OC_COLOR_TEXT), 0);
+    start_action("serial-set");
+    unsetenv("OC_SERIAL");
+}
+
+static void keyboard_event(lv_event_t *event)
 {
     lv_event_code_t code = lv_event_get_code(event);
+    if (page_now == PAGE_SERIAL) {
+        if (code == LV_EVENT_READY) save_serial(lv_textarea_get_text(serial_ta));
+        else if (code == LV_EVENT_CANCEL) show_page(PAGE_TOOLS);
+        return;
+    }
     if (code == LV_EVENT_READY) connect_wifi(lv_textarea_get_text(wifi_ta));
     else if (code == LV_EVENT_CANCEL) show_page(PAGE_OFFLINE);
 }
@@ -460,9 +537,14 @@ static void action_button(lv_event_t *event)
     } else if (strcmp(action, "touch-no") == 0) {
         touchscreen = "no"; show_page(PAGE_READY);
     } else if (strcmp(action, "touch-helix") == 0) {
-        show_page(PAGE_HELIX_WARN);
+        /* Only 256 MB printers running Klipper are warned; otherwise it's picked like the others. */
+        if (helix_low_memory()) show_page(PAGE_HELIX_WARN);
+        else { touchscreen = "helix"; show_page(PAGE_READY); }
     } else if (strcmp(action, "helix-accept") == 0) {
         touchscreen = "helix"; show_page(PAGE_READY);
+    } else if (strcmp(action, "touch-back") == 0) {
+        /* SoC came here from the web UI page, tunneled from the mode page. */
+        show_page(strcmp(mode, "soc") == 0 ? PAGE_WEB : PAGE_MODE);
     } else if (strcmp(action, "helix-back") == 0) {
         show_page(PAGE_TOUCHSCREEN);
     } else if (strcmp(action, "emmc-skip") == 0) {
@@ -507,6 +589,30 @@ static void action_button(lv_event_t *event)
     else if (strcmp(action, "rollback-confirm") == 0) show_page(PAGE_ROLLBACK);
     else if (strcmp(action, "rollback") == 0) { demo_root = NULL; start_action("rollback"); }
     else if (strcmp(action, "stock-reset") == 0) { demo_root = NULL; start_action("stock-reset"); }
+    else if (strcmp(action, "tools-open") == 0) { tools_from = page_now; show_page(PAGE_TOOLS); }
+    else if (strcmp(action, "tools-back") == 0) show_page(tools_from);
+    else if (strcmp(action, "tools") == 0) show_page(PAGE_TOOLS);
+    else if (strcmp(action, "sysinfo-open") == 0) show_page(PAGE_SYSINFO);
+    else if (strcmp(action, "sysinfo-refresh") == 0) {
+        if (child_pid > 0) return;
+        info_loaded = false;
+        show_page(PAGE_SYSINFO);
+    } else if (strcmp(action, "serial-open") == 0) {
+        show_page(PAGE_SERIAL_WARN);
+    } else if (strcmp(action, "serial-edit") == 0) {
+        serial_message[0] = '\0';
+        serial_error = false;
+        lv_textarea_set_text(serial_ta, serial_known ? serial_now : "");
+        show_page(PAGE_SERIAL);
+    } else if (strcmp(action, "model-open") == 0) {
+        model_message[0] = '\0';
+        show_page(PAGE_MODEL);
+    } else if (strcmp(action, "model-set") == 0) {
+        if (child_pid > 0 || !model_known) return;
+        setenv("OC_MODEL", other_machine(), 1);
+        start_action("model-set");
+        unsetenv("OC_MODEL");
+    }
     else if (strcmp(action, "cleanup-confirm") == 0) { cleanup_from = page_now; show_page(PAGE_CLEANUP); }
     else if (strcmp(action, "cleanup-back") == 0) show_page(cleanup_from);
     else if (strcmp(action, "cleanup") == 0) { demo_root = NULL; start_action("cleanup"); }
@@ -562,11 +668,13 @@ static lv_obj_t *add_button(const char *text, const char *action)
                      strcmp(action, "home") == 0 || strcmp(action, "recovery") == 0 ||
                      strcmp(action, "rollback-confirm") == 0 || strcmp(action, "start") == 0 ||
                      strcmp(action, "rollback") == 0 ||
-                     strcmp(action, "restore-confirm") == 0 || strcmp(action, "mainsail") == 0 ||
+                     strcmp(action, "restore-confirm") == 0 || strcmp(action, "touch-back") == 0 ||
                      strcmp(action, "install-nobackup") == 0 ||
                      strcmp(action, "update-nobackup") == 0 ||
                      strcmp(action, "update-home") == 0 || strcmp(action, "change-setup") == 0 ||
                      strcmp(action, "cleanup-confirm") == 0 || strcmp(action, "cleanup-back") == 0 ||
+                     strcmp(action, "tools-open") == 0 || strcmp(action, "tools-back") == 0 ||
+                     strcmp(action, "tools") == 0 ||
                      strcmp(action, "emmc-skip") == 0;
     lv_obj_t *b = make_button(button_row, text, action, !secondary, 220, 58);
     lv_obj_fade_in(b, 160, 60);
@@ -649,9 +757,10 @@ static const char *touch_name(const char *value)
     return "None";
 }
 
-static void add_cleanup_button(void)
+/* Tools (system information, serial number, Clean up storage) on the start pages. */
+static void add_tools_button(void)
 {
-    add_button(LV_SYMBOL_TRASH "  Clean up storage", "cleanup-confirm");
+    add_button(LV_SYMBOL_SETTINGS "  Tools", "tools-open");
 }
 
 /* Tips & tricks shown during the (long) install. */
@@ -821,6 +930,10 @@ static void rotate_tip(void)
 
 static void show_page(enum page next)
 {
+    /* "Tap a network to join it" and the scan results belong to the Wi-Fi pages. */
+    if ((page_now == PAGE_OFFLINE || page_now == PAGE_WIFI_PASS) &&
+        next != PAGE_OFFLINE && next != PAGE_WIFI_PASS)
+        set_status("");
     page_now = next;
     stop_confirm_timer();
     clear_buttons();
@@ -857,10 +970,17 @@ static void show_page(enum page next)
                       next == PAGE_KERNEL || next == PAGE_OFFLINE || next == PAGE_WIFI_PASS;
     lv_obj_add_flag(wifi_list, LV_OBJ_FLAG_HIDDEN);
     lv_obj_add_flag(wifi_ta, LV_OBJ_FLAG_HIDDEN);
-    lv_obj_add_flag(wifi_kb, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_add_flag(keyboard, LV_OBJ_FLAG_HIDDEN);
     lv_obj_add_flag(wifi_back, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_add_flag(info_list, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_add_flag(serial_ta, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_add_flag(serial_back, LV_OBJ_FLAG_HIDDEN);
     lv_obj_set_style_text_color(body_label, lv_color_hex(OC_COLOR_TEXT), 0);
-    if (next == PAGE_WIFI_PASS) lv_obj_add_flag(status_label, LV_OBJ_FLAG_HIDDEN);
+    /* Pages whose keyboard or warning covers the status line. */
+    if (next == PAGE_WIFI_PASS || next == PAGE_SERIAL || next == PAGE_SERIAL_WARN ||
+        next == PAGE_MODEL || next == PAGE_HELIX_WARN || next == PAGE_TUNNEL_WARN ||
+        next == PAGE_CLEANUP || next == PAGE_EMMC)
+        lv_obj_add_flag(status_label, LV_OBJ_FLAG_HIDDEN);
     else lv_obj_clear_flag(status_label, LV_OBJ_FLAG_HIDDEN);
     if (start_page) lv_obj_clear_flag(quit_button, LV_OBJ_FLAG_HIDDEN);
     else lv_obj_add_flag(quit_button, LV_OBJ_FLAG_HIDDEN);
@@ -908,7 +1028,7 @@ static void show_page(enum page next)
             lv_label_set_text(body_label, buf);
         }
         add_button("Check again", "restart");
-        add_cleanup_button();
+        add_tools_button();
         break;
     case PAGE_OFFLINE:
         /* Also the Wi-Fi page while online (header Wi-Fi button). */
@@ -946,7 +1066,8 @@ static void show_page(enum page next)
         }
         if (online) add_button("Back", "start");
         add_button(LV_SYMBOL_REFRESH "  Scan again", "wifi-rescan");
-        add_cleanup_button();
+        /* Tools only without internet; online this is just the Wi-Fi switcher. */
+        if (!online) add_tools_button();
         break;
     case PAGE_WIFI_PASS:
         {
@@ -958,10 +1079,132 @@ static void show_page(enum page next)
             lv_label_set_text(body_label, body);
             lv_obj_set_style_text_color(body_label, lv_color_hex(wifi_error[0]
                 ? OC_COLOR_DANGER : OC_COLOR_TEXT), 0);
+            lv_keyboard_set_textarea(keyboard, wifi_ta);
+            lv_keyboard_set_mode(keyboard, LV_KEYBOARD_MODE_TEXT_LOWER);
             lv_obj_clear_flag(wifi_ta, LV_OBJ_FLAG_HIDDEN);
-            lv_obj_clear_flag(wifi_kb, LV_OBJ_FLAG_HIDDEN);
+            lv_obj_clear_flag(keyboard, LV_OBJ_FLAG_HIDDEN);
             lv_obj_clear_flag(wifi_back, LV_OBJ_FLAG_HIDDEN);
         }
+        break;
+    case PAGE_TOOLS:
+        set_title(next, "Tools");
+        lv_label_set_text(body_label,
+            "System information shows the printer's model, serial number, RAM, storage and "
+            "versions, and saves them to the USB drive.\n\n"
+            "Serial number sets the one the stock firmware reports, for example after a mod "
+            "or a repair reset it. It's on the label on the back of the printer.\n\n"
+            "Printer model switches the printer between Creator 5 and Creator 5 Pro, for "
+            "hardware that was converted.");
+        add_button("Back", "tools-back");
+        add_button(LV_SYMBOL_LIST "  System information", "sysinfo-open");
+        add_button(LV_SYMBOL_EDIT "  Serial number", "serial-open");
+        if (model_known) add_button(LV_SYMBOL_SHUFFLE "  Printer model", "model-open");
+        add_button(LV_SYMBOL_TRASH "  Clean up storage", "cleanup-confirm");
+        break;
+    case PAGE_SERIAL_WARN:
+        set_title(next, "Changing the serial number is dangerous");
+        lv_label_set_text(body_label,
+            "The stock firmware identifies this printer by its serial number: it sends it with "
+            "cloud print jobs, and slicers on the network connect with it and the check code. "
+            "A wrong serial number can break FlashForge's app, cloud printing and slicer "
+            "connections on the stock firmware, and the installer cannot check that it's "
+            "right.\n\n"
+            "Only change it when it is wrong, for example after a mod or a repair reset it.");
+        lv_label_set_text_static(notice_label,
+            LV_SYMBOL_WARNING "  Only enter the serial number printed on the label on the back "
+            "of THIS printer. Never copy another printer's serial number. OpenCreator takes no "
+            "responsibility for anything this breaks. The old file is saved to the USB drive.");
+        lv_obj_clear_flag(notice_label, LV_OBJ_FLAG_HIDDEN);
+        add_button("Back", "tools");
+        add_confirm_button(LV_SYMBOL_WARNING "  I understand", "serial-edit");
+        break;
+    case PAGE_MODEL:
+        set_title(next, "Change the printer model?");
+        {
+            static char body[600];
+            snprintf(body, sizeof(body),
+                     "This printer is set up as a %s. Changing it to a %s rewrites MACHINE and PID "
+                     "in the stock boot script (/usr/prog/app_startup.sh). At its next start "
+                     "OpenCreator loads the %s config (%s); FlashForge USB updates look for %s "
+                     "update files, and Full rollback downloads that model's firmware.",
+                     model_name(), other_model_name(), other_model_name(),
+                     strcmp(other_machine(), "Creator5Pro") == 0
+                         ? "with the chamber heater, chamber fans and aux fan"
+                         : "without the chamber heater, chamber fans or aux fan",
+                     other_model_name());
+            if (model_message[0]) {
+                /* After a change, the result: the model above is already the new one. */
+                snprintf(body, sizeof(body), "%s", model_message);
+                lv_obj_set_style_text_color(body_label, lv_color_hex(model_error
+                    ? OC_COLOR_DANGER : OC_COLOR_TEXT), 0);
+            }
+            lv_label_set_text(body_label, body);
+        }
+        lv_label_set_text_static(notice_label,
+            LV_SYMBOL_WARNING "  Only change this if the hardware really is the other model. The "
+            "wrong model drives hardware that isn't there or leaves fitted hardware unused. "
+            "FlashForge's firmwareExe stays the old model's until a Full rollback. The old boot "
+            "scripts are saved to the USB drive.");
+        lv_obj_clear_flag(notice_label, LV_OBJ_FLAG_HIDDEN);
+        add_button("Back", "tools");
+        if (!model_message[0] || model_error) {
+            static char change[64];
+            snprintf(change, sizeof(change), LV_SYMBOL_SHUFFLE "  Change to %s", other_model_name());
+            add_confirm_button(change, "model-set");
+        }
+        break;
+    case PAGE_SYSINFO:
+        set_title(next, "System information");
+        if (!info_loaded && child_pid < 0) start_action("sysinfo");
+        {
+            static char body[320];
+            if (!info_loaded)
+                snprintf(body, sizeof(body), "Reading the printer...");
+            else if (!info_ok)
+                snprintf(body, sizeof(body), "Not everything could be read: open the Log for details.");
+            else if (info_file[0])
+                snprintf(body, sizeof(body), "Also saved to the USB drive: %.250s", info_file);
+            else
+                snprintf(body, sizeof(body), "The USB drive isn't writable, so this wasn't saved to it.");
+            lv_label_set_text(body_label, body);
+            if (info_loaded && !info_ok)
+                lv_obj_set_style_text_color(body_label, lv_color_hex(OC_COLOR_DANGER), 0);
+        }
+        lv_obj_clean(info_list);
+        lv_obj_clear_flag(info_list, LV_OBJ_FLAG_HIDDEN);
+        for (int i = 0; i < info_count; i++) {
+            lv_obj_t *row = lv_label_create(info_list);
+            lv_obj_set_width(row, lv_pct(100));
+            lv_label_set_long_mode(row, LV_LABEL_LONG_WRAP);
+            lv_label_set_text_fmt(row, "%s  " LV_SYMBOL_RIGHT "  %s", info_rows[i].label,
+                                  info_rows[i].value);
+            lv_obj_set_style_text_color(row, lv_color_hex(OC_COLOR_TEXT), 0);
+        }
+        add_button("Back", "tools");
+        add_button(LV_SYMBOL_REFRESH "  Refresh", "sysinfo-refresh");
+        break;
+    case PAGE_SERIAL:
+        set_title(next, "Serial number");
+        if (!serial_known && child_pid < 0) start_action("sysinfo");
+        {
+            static char body[240];
+            if (serial_message[0])
+                snprintf(body, sizeof(body), "%s", serial_message);
+            else
+                snprintf(body, sizeof(body), "Current: %s. Type the one on the label on the back "
+                         "of the printer, then press " LV_SYMBOL_OK ".",
+                         !serial_known ? "reading..." : serial_now[0] ? serial_now : "not set");
+            lv_label_set_text(body_label, body);
+            lv_obj_set_style_text_color(body_label, lv_color_hex(serial_error
+                ? OC_COLOR_DANGER : OC_COLOR_TEXT), 0);
+        }
+        if (serial_known && !lv_textarea_get_text(serial_ta)[0])
+            lv_textarea_set_text(serial_ta, serial_now);
+        lv_keyboard_set_textarea(keyboard, serial_ta);
+        lv_keyboard_set_mode(keyboard, LV_KEYBOARD_MODE_TEXT_UPPER);
+        lv_obj_clear_flag(serial_ta, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_clear_flag(keyboard, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_clear_flag(serial_back, LV_OBJ_FLAG_HIDDEN);
         break;
     case PAGE_TUNNEL_WARN:
         set_title(next, "Tunneled mode: read this first");
@@ -1002,7 +1245,7 @@ static void show_page(enum page next)
             add_button("Update without backup", "update-nobackup");
             add_button(LV_SYMBOL_UPLOAD "  Back up and update", "update");
             if (model_known) add_button(LV_SYMBOL_REFRESH "  Rollback to stock", "rollback-confirm");
-            add_cleanup_button();
+            add_tools_button();
         }
         break;
     case PAGE_INSTALLED:
@@ -1025,7 +1268,7 @@ static void show_page(enum page next)
         add_button(LV_SYMBOL_REFRESH "  Update again", "update");
         if (backup_found[0]) add_button(LV_SYMBOL_LOOP "  Restore backup", "restore-confirm");
         if (model_known) add_button(LV_SYMBOL_REFRESH "  Rollback to stock", "rollback-confirm");
-        add_cleanup_button();
+        add_tools_button();
         break;
     case PAGE_MODE:
         set_title(next, "Where should Klipper run?");
@@ -1048,56 +1291,47 @@ static void show_page(enum page next)
             add_button(LV_SYMBOL_LOOP "  Restore backup", "restore-confirm");
         if (model_known && !installed_same)
             add_button(LV_SYMBOL_REFRESH "  Rollback to stock", "rollback-confirm");
-        add_cleanup_button();
+        add_tools_button();
         break;
     case PAGE_WEB:
         set_title(next, "Choose web interface");
         lv_label_set_text(body_label, "This selection is for the on-printer installation.");
-        add_button("Fluidd (recommended)", "fluidd");
+        add_button("Fluidd", "fluidd");
         add_button("Mainsail", "mainsail");
+        add_button("Back", "back");
         break;
     case PAGE_TOUCHSCREEN:
         set_title(next, "Install touchscreen UI?");
         lv_label_set_text(body_label, strcmp(mode, "soc") == 0
-            ? (no_helix
+            ? (helix_low_memory()
                ? "GrumpyScreen is recommended for on-printer control. This printer has "
                  "256 MB of RAM: HelixScreen is meant for 512 MB printers."
-               : "GrumpyScreen is recommended for on-printer control. HelixScreen also "
-                 "runs, with limited support.")
-            : (no_helix
-               ? "GrumpyScreen runs on the printer's screen and controls Klipper on your SBC. "
-                 "After installing, point its config in /usr/data/grumpyscreen/ at the SBC. "
-                 "This printer has 256 MB of RAM: HelixScreen is meant for 512 MB printers."
-               : "GrumpyScreen runs on the printer's screen and controls Klipper on your SBC. "
-                 "After installing, point its config in /usr/data/grumpyscreen/ at the SBC. "
-                 "HelixScreen also runs, with limited support."));
+               : "GrumpyScreen is recommended for on-printer control. HelixScreen is not the "
+                 "recommended option, and full support for it may not be possible.")
+            : "GrumpyScreen runs on the printer's screen and controls Klipper on your SBC. "
+              "After installing, point its config in /usr/data/grumpyscreen/ at the SBC. "
+              "HelixScreen is not the recommended option, and full support for it may not "
+              "be possible.");
         add_button("GrumpyScreen (recommended)", "touch-yes");
-        add_button(no_helix ? "HelixScreen (not recommended)" : "HelixScreen", "touch-helix");
+        add_button(helix_low_memory() ? "HelixScreen (not recommended)" : "HelixScreen", "touch-helix");
         add_button("No", "touch-no");
+        add_button("Back", "touch-back");
         break;
-    case PAGE_HELIX_WARN:
-        set_title(next, no_helix ? "HelixScreen on a 256 MB printer" : "HelixScreen: limited support");
-        lv_label_set_text(body_label, no_helix
-            ? "This printer has only 256 MB of RAM. HelixScreen needs about 60 MB more than "
-              "GrumpyScreen, and with Klipper and Moonraker running there's little to spare. "
-              "It's installed from its newest release, using its build for the FlashForge AD5X."
-            : "HelixScreen is installed from its newest release, betas included, using its "
-              "build for the FlashForge AD5X, which has the same chip.");
-        lv_label_set_text_static(notice_label, no_helix
-            ? LV_SYMBOL_WARNING "  Not recommended on this printer: when memory runs out, the "
-              "printer can freeze for minutes and stop a print with an MCU shutdown. "
-              "HelixScreen is not supported on 256 MB printers, and you will not get support "
-              "for problems it causes. Install it anyway?"
-            : LV_SYMBOL_WARNING "  HelixScreen is not fully supported on the Creator 5: it "
-              "uses a lot of the printer's CPU and memory, which Klipper needs too, so a print "
-              "may stop with \"Timer too close\". You will not get full support for it. Do you "
-              "accept this?");
+    case PAGE_HELIX_WARN:   /* 256 MB printers running Klipper themselves only */
+        set_title(next, "HelixScreen on a 256 MB printer");
+        lv_label_set_text(body_label,
+            "This printer has only 256 MB of RAM. HelixScreen may use up to 60 MB more than "
+            "GrumpyScreen during tasks that use a lot of memory, and with Klipper and "
+            "Moonraker running there's little to spare. "
+            "If you install plugins, HelixScreen may leave no room for them to run.");
+        lv_label_set_text_static(notice_label,
+            LV_SYMBOL_WARNING "  Not recommended on this printer: when memory runs out, the "
+            "printer can freeze for minutes and stop a print with an MCU shutdown. "
+            "On a 256 MB printer you may get no support from OpenCreator for problems it "
+            "causes. Install it anyway?");
         lv_obj_clear_flag(notice_label, LV_OBJ_FLAG_HIDDEN);
         add_button("Back", "helix-back");
-        if (no_helix)
-            add_confirm_button(LV_SYMBOL_WARNING "  Install anyway", "helix-accept");
-        else
-            add_button(LV_SYMBOL_OK "  I accept", "helix-accept");
+        add_confirm_button_wait(LV_SYMBOL_WARNING "  Install anyway", "helix-accept", 5);
         break;
     case PAGE_READY:
         if (update_configs) {
@@ -1167,7 +1401,7 @@ static void show_page(enum page next)
                      "needs 2 GB. Free up space on /usr/data, then check again.", space_mb);
             lv_label_set_text(body_label, buf);
             add_button("Check again", "restart");
-            add_cleanup_button();
+            add_button(LV_SYMBOL_TRASH "  Clean up storage", "cleanup-confirm");
             break;
         }
 #ifndef OC_DEMO
@@ -1422,6 +1656,29 @@ static void process_line(char *line)
     }
     if (strncmp(line, "ERROR ", 6) == 0 && strcmp(current_action, "wifi-connect") == 0)
         snprintf(wifi_error, sizeof(wifi_error), "%.190s", line + 6);
+    if (strcmp(current_action, "model-set") == 0 &&
+        (strncmp(line, "STAGE ", 6) == 0 || strncmp(line, "ERROR ", 6) == 0)) {
+        snprintf(model_message, sizeof(model_message), "%.190s", line + 6);
+        model_error = line[0] == 'E';
+    }
+    if (strncmp(line, "ERROR ", 6) == 0 && strcmp(current_action, "serial-set") == 0) {
+        snprintf(serial_message, sizeof(serial_message), "%.190s", line + 6);
+        serial_error = true;
+    }
+    if (strncmp(line, "INFO ", 5) == 0 && info_count < (int)(sizeof(info_rows) / sizeof(info_rows[0]))) {
+        const char *bar = strchr(line + 5, '|');
+        if (bar) {
+            int n = (int)(bar - (line + 5));
+            struct info_row *row = &info_rows[info_count++];
+            snprintf(row->label, sizeof(row->label), "%.*s", n < 31 ? n : 31, line + 5);
+            snprintf(row->value, sizeof(row->value), "%.95s", bar + 1);
+        }
+    } else if (strncmp(line, "INFOFILE ", 9) == 0) {
+        snprintf(info_file, sizeof(info_file), "%.250s", line + 9);
+    } else if (strncmp(line, "SERIAL", 6) == 0 && (line[6] == ' ' || line[6] == '\0')) {
+        snprintf(serial_now, sizeof(serial_now), "%.39s", line[6] ? line + 7 : "");
+        serial_known = true;
+    }
     if (strncmp(line, "STAGE Running ", 14) == 0) set_step_name(line + 14);
     if (strncmp(line, "STAGE ", 6) == 0) set_status(line + 6);
     else if (strncmp(line, "ERROR ", 6) == 0) set_status_error(line + 6);
@@ -1516,6 +1773,27 @@ static void poll_child(void)
             if (!wifi_error[0]) snprintf(wifi_error, sizeof(wifi_error), "Could not connect to %s", wifi_ssid);
             show_page(PAGE_WIFI_PASS);
         }
+    } else if (strcmp(current_action, "sysinfo") == 0) {
+        info_loaded = true;
+        info_ok = ok;
+        set_status("");
+        if (page_now == PAGE_SYSINFO || page_now == PAGE_SERIAL) show_page(page_now);
+    } else if (strcmp(current_action, "serial-set") == 0) {
+        if (ok) {
+            snprintf(serial_message, sizeof(serial_message),
+                     "Saved: %.32s. The stock firmware reads it at its next start.", serial_now);
+            info_loaded = false;   /* System information reads it again */
+        } else if (!serial_error) {
+            snprintf(serial_message, sizeof(serial_message),
+                     "Could not save the serial number. Open the Log for details.");
+            serial_error = true;
+        }
+        set_status("");
+        if (page_now == PAGE_SERIAL) show_page(PAGE_SERIAL);
+    } else if (strcmp(current_action, "model-set") == 0) {
+        /* The STAGE or ERROR line stays in the status line. */
+        info_loaded = false;
+        if (page_now == PAGE_MODEL) show_page(PAGE_MODEL);
     } else if (!ok) {
         show_page(PAGE_ERROR);
     } else if (strcmp(current_action, "check") == 0) {
@@ -1530,6 +1808,10 @@ static void poll_child(void)
     } else {
         show_page(PAGE_DONE);
     }
+    /* Opened while a Wi-Fi scan was still running: read the printer now. */
+    if (child_pid < 0 && !info_loaded &&
+        (page_now == PAGE_SYSINFO || (page_now == PAGE_SERIAL && !serial_known)))
+        show_page(page_now);
 }
 
 /* m:ss, or h:mm:ss from an hour on. */
@@ -1894,12 +2176,38 @@ int main(int argc, char **argv)
     lv_obj_align(wifi_back, LV_ALIGN_TOP_RIGHT, -30, 140);
     lv_obj_add_flag(wifi_back, LV_OBJ_FLAG_HIDDEN);
 
-    wifi_kb = lv_keyboard_create(screen);
-    lv_obj_set_size(wifi_kb, width, height - 210);
-    lv_obj_align(wifi_kb, LV_ALIGN_BOTTOM_MID, 0, 0);
-    lv_keyboard_set_textarea(wifi_kb, wifi_ta);
-    lv_obj_add_event_cb(wifi_kb, wifi_keyboard, LV_EVENT_ALL, NULL);
-    lv_obj_add_flag(wifi_kb, LV_OBJ_FLAG_HIDDEN);
+    /* Tools: the system information rows and the serial number field. */
+    info_list = lv_obj_create(screen);
+    lv_obj_set_size(info_list, width - 60, 190);
+    lv_obj_align(info_list, LV_ALIGN_TOP_LEFT, 30, 150);
+    lv_obj_set_style_bg_color(info_list, lv_color_hex(OC_COLOR_CARD), 0);
+    lv_obj_set_style_border_width(info_list, 0, 0);
+    lv_obj_set_style_radius(info_list, 10, 0);
+    lv_obj_set_style_pad_all(info_list, 12, 0);
+    lv_obj_set_style_pad_row(info_list, 6, 0);
+    lv_obj_set_flex_flow(info_list, LV_FLEX_FLOW_COLUMN);
+    lv_obj_add_flag(info_list, LV_OBJ_FLAG_HIDDEN);
+
+    serial_ta = lv_textarea_create(screen);
+    lv_textarea_set_one_line(serial_ta, true);
+    lv_textarea_set_max_length(serial_ta, 32);
+    lv_textarea_set_accepted_chars(serial_ta,
+        "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-");
+    lv_textarea_set_placeholder_text(serial_ta, "Serial number");
+    lv_obj_set_size(serial_ta, width - 270, 50);
+    lv_obj_align(serial_ta, LV_ALIGN_TOP_LEFT, 30, 140);
+    lv_obj_add_flag(serial_ta, LV_OBJ_FLAG_HIDDEN);
+
+    serial_back = make_button(screen, LV_SYMBOL_LEFT "  Tools", "tools", false, 190, 50);
+    lv_obj_align(serial_back, LV_ALIGN_TOP_RIGHT, -30, 140);
+    lv_obj_add_flag(serial_back, LV_OBJ_FLAG_HIDDEN);
+
+    keyboard = lv_keyboard_create(screen);
+    lv_obj_set_size(keyboard, width, height - 210);
+    lv_obj_align(keyboard, LV_ALIGN_BOTTOM_MID, 0, 0);
+    lv_keyboard_set_textarea(keyboard, wifi_ta);
+    lv_obj_add_event_cb(keyboard, keyboard_event, LV_EVENT_ALL, NULL);
+    lv_obj_add_flag(keyboard, LV_OBJ_FLAG_HIDDEN);
 
     build_log_panel(screen, width, height);
 
