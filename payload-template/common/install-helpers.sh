@@ -190,3 +190,20 @@ oc_overlay() {
     mv "$new" "$manifest"
     return 0
 }
+
+# oc_screens_off [NAME]
+# One touchscreen UI at a time: their startup scripts only start an executable
+# binary. Turns off all but NAME; they are kept on the printer.
+oc_screens_off() {
+    local data=${OC_DEMO_ROOT:-}/usr/data name binary
+    while read -r name binary; do
+        if [ "$name" != "${1:-}" ] && [ -f "$data/$binary" ] && [ -x "$data/$binary" ]; then
+            chmod 644 "$data/$binary"
+            echo "STAGE $name turned off (kept on the printer)"
+        fi
+    done <<EOF
+HappyScreen happyscreen/happyscreen
+GrumpyScreen grumpyscreen/grumpyscreen
+HelixScreen helixscreen/bin/helix-screen
+EOF
+}

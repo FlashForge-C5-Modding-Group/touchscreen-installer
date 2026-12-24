@@ -10,7 +10,6 @@ DEMO_ROOT=${OC_DEMO_ROOT:-}
 
 REPO=prestonbrown/helixscreen
 destination="$DEMO_ROOT/usr/data/helixscreen"
-GRUMPY=$DEMO_ROOT/usr/data/grumpyscreen/grumpyscreen
 # Kept over an update, as HelixScreen's own installer does.
 USER_FILES="settings.json helixscreen.env .disabled_services tool_spools.json crash_history.json user_filaments.json"
 
@@ -72,11 +71,7 @@ else
 fi
 chmod 755 "$destination/bin/helix-screen"
 
-# One screen at a time: 40-grumpyscreen.sh only starts an executable binary.
-if [ -f "$GRUMPY" ] && [ -x "$GRUMPY" ]; then
-    chmod 644 "$GRUMPY"
-    echo "STAGE GrumpyScreen turned off (kept on the printer)"
-fi
+oc_screens_off HelixScreen
 
 # Moonraker's "web" type reads release_info.json (shipped in the release).
 # It must follow the beta channel: stable releases have no MIPS build, so on

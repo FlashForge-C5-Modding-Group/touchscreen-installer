@@ -14,9 +14,10 @@ The flow is:
    15 seconds (`OC_TUNNEL_WAIT` in `src/main.c`). It's skipped when the install
    record already says tunneled.
 3. In SoC mode, choose Fluidd or Mainsail. In both modes, choose the
-   touchscreen UI: GrumpyScreen (recommended), HelixScreen or none. With tunnel
-   mode and GrumpyScreen, the finish page says to set `host` under `[moonraker]`
-   in `/usr/data/grumpyscreen/grumpyscreen.cfg` to the SBC; HelixScreen's setup
+   touchscreen UI: HappyScreen (recommended), GrumpyScreen, HelixScreen or none.
+   With tunnel mode and HappyScreen or GrumpyScreen, the finish page says to set
+   `host` under `[moonraker]` in its config (`/usr/data/happyscreen/happyscreen.cfg`
+   or `/usr/data/grumpyscreen/grumpyscreen.cfg`) to the SBC; HelixScreen's setup
    wizard asks for the SBC's address itself. On 256 MB printers in SoC mode
    HelixScreen is marked not recommended and has a warning page (see 256 MB
    units below); on 512 MB printers, and in tunnel mode, where Klipper and
@@ -135,7 +136,7 @@ SoC mode then installs:
 - **Web UIs** (`soc/install-web.sh`): the latest Mainsail in
   `/usr/data/mainsail` and Fluidd in `/usr/data/fluidd`. The nginx site
   (`/usr/data/nginx/sites-available/mainsail`) serves the chosen one on port 80.
-- **GrumpyScreen**, if chosen.
+- **The touchscreen UI**, if chosen.
 
 Tunnel mode then installs:
 
@@ -149,7 +150,7 @@ Tunnel mode then installs:
   has no usb-serial). Making
   `/usr/data/opencreator/tunneled/tunneled.sh` executable switches the board to
   bridge-only mode.
-- **GrumpyScreen**, if chosen.
+- **The touchscreen UI**, if chosen.
 
 `OC_FS_REPO`, `OC_TUNNEL_REPO`, `OC_KALICO_REPO` and `OC_KALICO_BRANCH`
 override where these are downloaded from.
@@ -173,6 +174,7 @@ every `startup/scripts/*.sh` in the background:
 | `30-camera.sh` | Starts the webcam |
 | `40-grumpyscreen.sh` | Runs GrumpyScreen on the touchscreen's input device, if installed |
 | `41-helixscreen.sh` | Runs HelixScreen instead, if installed |
+| `42-happyscreen.sh` | Runs HappyScreen instead, if installed |
 | `99-opencreator-updater.sh` | Merges config template updates |
 
 `tunneled.sh` runs `05-entfix.sh`, `06-sftp.sh`, the camera and the touchscreen UI, then the socat
@@ -443,7 +445,7 @@ payload/
   soc/install-stack.sh             # Kalico and printer config
   soc/install-moonraker.sh         # Moonraker
   soc/install-web.sh               # Mainsail, Fluidd and the nginx web root
-  soc/installgrumpy.sh             # GrumpyScreen (both modes)
+  soc/installscreen.sh             # HappyScreen or GrumpyScreen (both modes)
   tunnel/install-tunnel.sh         # socat bridge
 ```
 
@@ -455,16 +457,19 @@ Moonraker are built next to the current ones and only swapped in when they
 have built; on failure the current ones are put back. The Kalico step only
 pip-installs the Klippy modules that are missing (unpinned), since the pinned
 requirements would build numpy from source on the printer. Both modes have
-`30-install-grumpyscreen.sh`, which runs `soc/installgrumpy.sh` when the
-touchscreen was chosen: it downloads the latest GrumpyScreen release and checks
-that it is an ELF binary. `31-install-helixscreen.sh` runs `soc/installhelix.sh`
+`30-install-grumpyscreen.sh` and `32-install-happyscreen.sh`, which run
+`soc/installscreen.sh` when that screen was chosen: it downloads the screen's
+latest release (HappyScreen's from
+[its releases page](https://github.com/FlashForge-C5-Modding-Group/HappyScreen/releases))
+and checks that it is an ELF binary. `31-install-helixscreen.sh` runs `soc/installhelix.sh`
 for HelixScreen: it takes the newest release, betas included, of its MIPS
 build (static binaries; only the 1.1 prereleases ship it), unpacks it to
 `/usr/data/helixscreen`, keeps its settings over an update, and adds it to
 Moonraker's update manager on the beta channel, moving an existing entry off
-`stable` (stable releases have no MIPS build, so the updater finds nothing). Only one of the two
-runs: each step turns the other one off by clearing its executable bit, as
-Update Configs does. Everything except the MCU firmware package (a
+`stable` (stable releases have no MIPS build, so the updater finds nothing). Only one screen
+runs: each step turns the others off by clearing their executable bit, as
+Update Configs does. The install record's `touchscreen` is `happy`, `yes`
+(GrumpyScreen), `helix` or `no`. Everything except the MCU firmware package (a
 release input on the drive) is downloaded during the install. A missing
 installer fails visibly and leaves the backup intact. Scripts can emit
 `STAGE message` to show progress. The backup destination must exist and be

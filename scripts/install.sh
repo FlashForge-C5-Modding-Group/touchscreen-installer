@@ -7,7 +7,7 @@ PAYLOAD=${2:?payload path required}
 BACKUP_ROOT=${3:?backup path required}
 MODE=${4:-soc}
 WEB=${5:-fluidd}
-TOUCHSCREEN=${6:-yes}
+TOUCHSCREEN=${6:-happy}  # yes is GrumpyScreen, from when it was the only one
 # Demo mode: when set, `install` writes everything under this one
 # directory instead of the real system paths, and skips the root
 # requirement, so the whole payload-stage pipeline can be run and
@@ -619,7 +619,7 @@ install_payload() {
     [ -n "$DEMO_ROOT" ] || [ "$(id -u)" -eq 0 ] || die "installation requires root"
     case "$MODE" in soc|tunnel) ;; *) die "invalid install mode" ;; esac
     case "$WEB" in mainsail|fluidd|none) ;; *) die "invalid web UI" ;; esac
-    case "$TOUCHSCREEN" in yes|helix|no) ;; *) die "invalid touchscreen choice" ;; esac
+    case "$TOUCHSCREEN" in happy|yes|helix|no) ;; *) die "invalid touchscreen choice" ;; esac
     gate_helix
     [ "$MODE" != tunnel ] || [ "$WEB" = none ] || die "tunnel mode must skip web UI"
     [ "$MODE" != soc ] || [ "$WEB" != none ] || die "SoC mode requires a web UI"
@@ -806,7 +806,7 @@ reconfigure() {
     [ -n "$DEMO_ROOT" ] || [ "$(id -u)" -eq 0 ] || die "changing the setup requires root"
     case "$MODE" in soc|tunnel) ;; *) die "invalid install mode" ;; esac
     case "$WEB" in mainsail|fluidd|none) ;; *) die "invalid web UI" ;; esac
-    case "$TOUCHSCREEN" in yes|helix|no) ;; *) die "invalid touchscreen choice" ;; esac
+    case "$TOUCHSCREEN" in happy|yes|helix|no) ;; *) die "invalid touchscreen choice" ;; esac
     gate_helix
     [ "$MODE" != tunnel ] || [ "$WEB" = none ] || die "tunnel mode must skip web UI"
     [ "$MODE" != soc ] || [ "$WEB" != none ] || die "SoC mode requires a web UI"
@@ -824,7 +824,7 @@ reconfigure() {
     MR=$DEMO_ROOT/usr/prog/moonraker
     TUNNELED=$OC/tunneled/tunneled.sh
     GRUMPY_DIR=$DEMO_ROOT/usr/data/grumpyscreen
-    HELIX=$DEMO_ROOT/usr/data/helixscreen/bin/helix-screen
+    HAPPY_DIR=$DEMO_ROOT/usr/data/happyscreen
 
     steps=
     if [ "$MODE" != "$old_mode" ]; then
@@ -853,8 +853,15 @@ reconfigure() {
             *) steps="installers/$MODE/02-install-loopscript.sh $steps" ;;
         esac
     fi
-    # 31-install-helixscreen.sh also turns GrumpyScreen off, and brings
-    # HelixScreen to its newest release.
+    if [ "$TOUCHSCREEN" = happy ] && [ "$old_touch" != happy ]; then
+        [ -f "$HAPPY_DIR/happyscreen" ] ||
+            steps="$steps installers/$MODE/32-install-happyscreen.sh"
+        [ -f "$HAPPY_DIR/happyscreen.cfg" ] || case " $steps " in
+            *" installers/$MODE/02-install-loopscript.sh "*) ;;
+            *) steps="installers/$MODE/02-install-loopscript.sh $steps" ;;
+        esac
+    fi
+    # 31-install-helixscreen.sh also brings HelixScreen to its newest release.
     if [ "$TOUCHSCREEN" = helix ] && [ "$old_touch" != helix ]; then
         steps="$steps installers/$MODE/31-install-helixscreen.sh"
         [ -f "$OC/startup/scripts/41-helixscreen.sh" ] || case " $steps " in
@@ -879,20 +886,18 @@ reconfigure() {
         if [ "$MODE" = tunnel ]; then chmod 755 "$TUNNELED"; else chmod 644 "$TUNNELED"; fi
     fi
     [ "$MODE" = "$old_mode" ] || stage "LoopScript now starts the $MODE setup"
-    if [ "$TOUCHSCREEN" != "$old_touch" ] && [ -f "$GRUMPY_DIR/grumpyscreen" ]; then
-        # 40-grumpyscreen.sh only starts an executable binary.
-        if [ "$TOUCHSCREEN" = yes ]; then
-            chmod 755 "$GRUMPY_DIR/grumpyscreen"
-            stage "GrumpyScreen turned on"
-        elif [ -x "$GRUMPY_DIR/grumpyscreen" ]; then
-            chmod 644 "$GRUMPY_DIR/grumpyscreen"
-            stage "GrumpyScreen turned off (kept on the printer)"
-        fi
-    fi
-    # The same for 41-helixscreen.sh.
-    if [ "$TOUCHSCREEN" != helix ] && [ -x "$HELIX" ]; then
-        chmod 644 "$HELIX"
-        stage "HelixScreen turned off (kept on the printer)"
+    # The startup scripts only start an executable binary, and only the recorded
+    # choice: failing to turn the others off here is no reason to stop.
+    case $TOUCHSCREEN in
+        happy) screen=HappyScreen binary=$HAPPY_DIR/happyscreen ;;
+        yes) screen=GrumpyScreen binary=$GRUMPY_DIR/grumpyscreen ;;
+        helix) screen=HelixScreen binary= ;;  # its step has turned it on
+        *) screen= binary= ;;
+    esac
+    (. "$PAYLOAD/common/install-helpers.sh" && oc_screens_off "$screen") || true
+    if [ "$TOUCHSCREEN" != "$old_touch" ] && [ -n "$binary" ] && [ -f "$binary" ]; then
+        chmod 755 "$binary"
+        stage "$screen turned on"
     fi
     ensure_app_startup
     [ -f "$DEMO_ROOT/usr/prog/app_startup.sh" ] &&

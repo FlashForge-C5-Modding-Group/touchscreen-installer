@@ -65,7 +65,7 @@ case "$1" in
             echo 'STAGE Simulating the socat bridge'; sleep 1
         fi
         echo 'PROGRESS 3 5'
-        echo "STAGE GrumpyScreen choice: $6"; sleep 1
+        echo "STAGE Touchscreen choice: $6"; sleep 1
         echo 'PROGRESS 5 5'
         echo 'STAGE Demo complete, no changes made' ;;
     restore)

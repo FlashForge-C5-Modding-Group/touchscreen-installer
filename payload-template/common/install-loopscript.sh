@@ -12,7 +12,6 @@ TOUCHSCREEN=${OC_TOUCHSCREEN:-no}
 OPENCREATOR_FS_REPO=${OC_FS_REPO:-https://github.com/FlashForge-C5-Modding-Group/opencreator-fs.git}
 OCDIR=$DEMO_ROOT/usr/data/opencreator
 NGINX_CONF_D=$DEMO_ROOT/usr/data/nginx/conf.d
-GRUMPY_DIR=$DEMO_ROOT/usr/data/grumpyscreen
 
 die() { echo "ERROR $*"; exit 1; }
 
@@ -46,14 +45,17 @@ chmod 644 "$OCDIR/tunneled/tunneled.sh"
 
 oc_overlay "$FS/nginx/conf.d" "$NGINX_CONF_D" "$OCDIR/.installed/nginx-conf.d.md5"
 
-if [ "$TOUCHSCREEN" = yes ] && [ ! -f "$GRUMPY_DIR/grumpyscreen.cfg" ]; then
-    mkdir -p "$GRUMPY_DIR"
-    cp "$FS/grumpyscreen/grumpyscreen.cfg" "$GRUMPY_DIR/grumpyscreen.cfg"
-fi
-# GrumpyScreen's translations, beside its binary; the updater keeps them current
-if [ "$TOUCHSCREEN" = yes ] && [ -d "$FS/grumpyscreen/languages" ]; then
-    mkdir -p "$GRUMPY_DIR/languages"
-    cp "$FS/grumpyscreen/languages/"* "$GRUMPY_DIR/languages/"
+case $TOUCHSCREEN in
+    happy) screen=happyscreen ;;
+    yes) screen=grumpyscreen ;;
+    *) screen= ;;
+esac
+if [ -n "$screen" ] && [ -d "$FS/$screen" ]; then
+    SCREEN_DIR=$DEMO_ROOT/usr/data/$screen
+    mkdir -p "$SCREEN_DIR/languages"
+    [ -f "$SCREEN_DIR/$screen.cfg" ] || cp "$FS/$screen/$screen.cfg" "$SCREEN_DIR/$screen.cfg"
+    # Its translations, beside its binary; the updater keeps them current
+    cp "$FS/$screen/languages/"* "$SCREEN_DIR/languages/"
 fi
 
 sync

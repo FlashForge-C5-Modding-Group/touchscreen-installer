@@ -26,7 +26,7 @@ static enum page tools_from;    /* the start page Tools was opened from */
 static enum page restore_from;  /* where Restore backup was opened from */
 static const char *payload_path, *backup_path, *script_path;
 static const char *mode = "soc", *web = "fluidd";
-static const char *touchscreen = "yes";
+static const char *touchscreen = "happy";   /* or "yes" (GrumpyScreen), "helix", "no" */
 /* NULL for a real install; otherwise the install runs with
  * OC_DEMO_ROOT set to this path, so every payload script writes under
  * it instead of the real system (see payload-template/common and
@@ -244,6 +244,7 @@ static void set_step_name(const char *script)
         {"install-moonraker", "Moonraker"}, {"install-timelapse", "Timelapse"},
         {"install-web", "Web UI"},
         {"install-grumpyscreen", "Touchscreen"}, {"install-helixscreen", "Touchscreen"},
+        {"install-happyscreen", "Touchscreen"},
         {"install-tunnel", "Tunnel bridge"},
         {"enable-root", "Root login"}, {"enable-sftp", "SFTP"},
         {"activate-loopscript", "Activating"},
@@ -571,6 +572,8 @@ static void action_button(lv_event_t *event)
         show_page(PAGE_MODE);
     } else if (strcmp(action, "mainsail") == 0 || strcmp(action, "fluidd") == 0) {
         web = action; show_page(PAGE_TOUCHSCREEN);
+    } else if (strcmp(action, "touch-happy") == 0) {
+        touchscreen = "happy"; show_page(PAGE_READY);
     } else if (strcmp(action, "touch-yes") == 0) {
         touchscreen = "yes"; show_page(PAGE_READY);
     } else if (strcmp(action, "touch-no") == 0) {
@@ -714,6 +717,7 @@ static lv_obj_t *make_button(lv_obj_t *parent, const char *text, const char *act
 static lv_obj_t *add_button(const char *text, const char *action)
 {
     bool secondary = strcmp(action, "back") == 0 || strcmp(action, "touch-no") == 0 ||
+                     strcmp(action, "touch-yes") == 0 ||
                      strcmp(action, "touch-helix") == 0 || strcmp(action, "helix-back") == 0 ||
                      strcmp(action, "tunnel-back") == 0 ||
                      strcmp(action, "home") == 0 || strcmp(action, "recovery") == 0 ||
@@ -804,6 +808,7 @@ static void add_confirm_button(const char *text, const char *action)
 
 static const char *touch_name(const char *value)
 {
+    if (strcmp(value, "happy") == 0) return "HappyScreen";
     if (strcmp(value, "yes") == 0) return "GrumpyScreen";
     if (strcmp(value, "helix") == 0) return "HelixScreen";
     return "None";
@@ -856,7 +861,7 @@ static const char *const install_tips[] = {
     "Tip: oc-plugin search lists the plugins you can install from the catalog.",
     "Tip: oc-plugin install <id> installs a plugin, oc-plugin remove <id> removes it.",
     "Tip: updates for Kalico, Moonraker and plugins show up in Fluidd's update manager.",
-    "Tip: prefer HelixScreen or GrumpyScreen? oc-switchscreen swaps the touchscreen UI.",
+    "Tip: prefer HappyScreen, GrumpyScreen or HelixScreen? oc-switchscreen swaps the touchscreen UI.",
     "Tip: in GrumpyScreen, long-press a file to start it, so scrolling never starts a print.",
     "Tip: tool offset calibration preheats the heads and bed, then turns them off again.",
     "Tip: remove the build plate before tool offset calibration -- it checks for you.",
@@ -1362,16 +1367,17 @@ static void show_page(enum page next)
         set_title(next, "Install touchscreen UI?");
         lv_label_set_text(body_label, strcmp(mode, "soc") == 0
             ? (helix_low_memory()
-               ? "GrumpyScreen is recommended for on-printer control. This printer has "
+               ? "HappyScreen is recommended for on-printer control. This printer has "
                  "256 MB of RAM: HelixScreen is meant for 512 MB printers."
-               : "GrumpyScreen is recommended for on-printer control. HelixScreen is not the "
+               : "HappyScreen is recommended for on-printer control. HelixScreen is not a "
                  "recommended option, and full support for it may not be possible.")
-            : "GrumpyScreen runs on the printer's screen and controls Klipper on your SBC. "
-              "After installing, point its config in /usr/data/grumpyscreen/ at the SBC. "
-              "HelixScreen is not the recommended option, and full support for it may not "
+            : "The screen runs on the printer and controls Klipper on your SBC. After "
+              "installing HappyScreen or GrumpyScreen, point its config at the SBC. "
+              "HelixScreen is not a recommended option, and full support for it may not "
               "be possible.");
-        add_button("GrumpyScreen (recommended)", "touch-yes");
-        add_button(helix_low_memory() ? "HelixScreen (not recommended)" : "HelixScreen", "touch-helix");
+        add_button("HappyScreen\nrecommended", "touch-happy");
+        add_button("GrumpyScreen", "touch-yes");
+        add_button(helix_low_memory() ? "HelixScreen\nnot advised" : "HelixScreen", "touch-helix");
         add_button("No", "touch-no");
         add_button("Back", "touch-back");
         break;
@@ -1623,7 +1629,13 @@ static void show_page(enum page next)
                 : "Unplug the installer USB drive, then turn the printer off and on with its "
                   "power switch to start OpenCreator. Unplug the drive first: left plugged in, "
                   "it would be picked up again on the next start.");
-            if (strcmp(mode, "tunnel") == 0 && strcmp(touchscreen, "yes") == 0) {
+            if (strcmp(mode, "tunnel") == 0 && strcmp(touchscreen, "happy") == 0) {
+                lv_label_set_text_static(notice_label,
+                    "Touchscreen: edit /usr/data/happyscreen/happyscreen.cfg and set "
+                    "host under [moonraker] to your SBC's IP address, then power cycle the printer. "
+                    "Until then the screen can't reach Klipper.");
+                lv_obj_clear_flag(notice_label, LV_OBJ_FLAG_HIDDEN);
+            } else if (strcmp(mode, "tunnel") == 0 && strcmp(touchscreen, "yes") == 0) {
                 lv_label_set_text_static(notice_label,
                     "Touchscreen: edit /usr/data/grumpyscreen/grumpyscreen.cfg and set "
                     "host under [moonraker] to your SBC's IP address, then power cycle the printer. "
@@ -1781,7 +1793,8 @@ static void process_line(char *line)
     } else if (strncmp(line, "PREVIOUS ", 9) == 0) {
         sscanf(line + 9, "%31s %15s %15s %7s", prev_version, prev_mode, prev_web, prev_touch);
         bool valid = (strcmp(prev_mode, "soc") == 0 || strcmp(prev_mode, "tunnel") == 0) &&
-                     (strcmp(prev_touch, "yes") == 0 || strcmp(prev_touch, "no") == 0 ||
+                     (strcmp(prev_touch, "happy") == 0 ||
+                      strcmp(prev_touch, "yes") == 0 || strcmp(prev_touch, "no") == 0 ||
                       strcmp(prev_touch, "helix") == 0) &&
                      (strcmp(prev_mode, "tunnel") == 0 || strcmp(prev_web, "fluidd") == 0 ||
                       strcmp(prev_web, "mainsail") == 0);
