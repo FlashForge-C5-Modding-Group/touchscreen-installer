@@ -53,7 +53,7 @@ fi
 # GrumpyScreen's translations, beside its binary; the updater keeps them current
 if [ "$TOUCHSCREEN" = yes ] && [ -d "$FS/grumpyscreen/languages" ]; then
     mkdir -p "$GRUMPY_DIR/languages"
-    cp "$FS/grumpyscreen/languages/"*.json "$GRUMPY_DIR/languages/"
+    cp "$FS/grumpyscreen/languages/"* "$GRUMPY_DIR/languages/"
 fi
 
 sync
