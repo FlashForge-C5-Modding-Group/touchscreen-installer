@@ -16,11 +16,16 @@ USER_FILES="settings.json helixscreen.env .disabled_services tool_spools.json cr
 
 die() { echo "ERROR $*"; exit 1; }
 
-# /releases is newest first and includes prereleases, unlike /releases/latest.
-url=$(curl -fsSL "https://api.github.com/repos/$REPO/releases?per_page=10" |
-    tr ',' '\n' |
-    sed -n 's#.*"browser_download_url": *"\([^"]*/helixscreen-mips\.zip\)".*#\1#p' |
-    head -n 1)
+# The releases feed is newest first and includes prereleases, unlike
+# releases/latest, and has no request limit, unlike api.github.com. It does not
+# list the files, but a missing one answers 404.
+url=
+for tag in $(curl -fsSL --retry 3 "https://github.com/$REPO/releases.atom" |
+    sed -n 's#.*<link [^>]*href="[^"]*/releases/tag/\([^"]*\)".*#\1#p'); do
+    url=https://github.com/$REPO/releases/download/$tag/helixscreen-mips.zip
+    curl -fsS -o /dev/null "$url" 2>/dev/null && break
+    url=
+done
 [ -n "$url" ] || die "could not find a HelixScreen MIPS release on $REPO"
 tag=$(basename "$(dirname "$url")")
 

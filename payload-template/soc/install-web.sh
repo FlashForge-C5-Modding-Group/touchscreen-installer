@@ -17,8 +17,7 @@ die() { echo "ERROR $*"; exit 1; }
 
 install_zip_release() {  # install_zip_release REPO ASSET DEST
     local repo=$1 asset=$2 dest=$3 url WORK
-    url=$(oc_github_latest_asset_url "$repo" "$asset")
-    [ -n "$url" ] || die "could not find a $asset release asset for $repo"
+    url=$(oc_github_latest_asset_url "$repo" "$asset") || die "could not find a $asset release asset for $repo"
     WORK=$(mktemp -d "${TMPDIR:-/tmp}/oc-web.XXXXXX") || die "cannot create work directory"
     echo "STAGE Downloading $asset from $repo"
     oc_download "$url" "$WORK/$asset" || { rm -rf "$WORK"; die "download failed: $asset"; }

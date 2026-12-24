@@ -105,31 +105,21 @@ oc_git_clone_shallow() {
 }
 
 # oc_github_latest_asset_url OWNER/REPO ASSET_NAME
-# Prints the browser_download_url of the exact-named asset from that
-# repo's latest release. Empty output (and nonzero exit) if not found.
-# GitHub's API response has one key:value per line (pretty-printed, or
-# minified-then-comma-split either way), each indented -- matching with
-# a trailing-anchored regex rather than exact equality so leading
-# whitespace doesn't matter. Each asset's "name" reliably precedes its
-# own "browser_download_url" with no other asset's "name" in between.
+# Prints .../releases/download/TAG/ASSET for that repo's latest release, which
+# GitHub's latest/download link redirects to. Empty output (and nonzero exit)
+# if there is none. Not from api.github.com: it answers 403 after 60 requests
+# an hour from one internet connection, whoever made them.
 oc_github_latest_asset_url() {
-    local repo=$1 asset=$2
-    curl -fsSL "https://api.github.com/repos/$repo/releases/latest" \
-        | tr ',' '\n' \
-        | awk -v asset="$asset" '
-            /"name":/ {
-                line = $0
-                sub(/^.*"name": *"/, "", line)
-                sub(/".*$/, "", line)
-                inasset = (line == asset)
-            }
-            inasset && /"browser_download_url":/ {
-                sub(/.*"browser_download_url": *"/, "");
-                sub(/".*/, "");
-                print;
-                exit
-            }
-        '
+    local url=https://github.com/$1/releases/latest/download/$2 hop=0
+    while [ "$hop" -lt 5 ]; do  # a renamed repo redirects to its new name first
+        url=$(curl -fsS --retry 3 -o /dev/null -w '%{redirect_url}' "$url") || return 1
+        case $url in
+            */releases/download/*) echo "$url"; return 0 ;;
+            '') return 1 ;;
+        esac
+        hop=$((hop + 1))
+    done
+    return 1
 }
 
 # oc_download URL DEST

@@ -14,8 +14,7 @@ destination="$DEMO_ROOT/usr/data/grumpyscreen"
 
 die() { echo "ERROR $*"; exit 1; }
 
-url=$(oc_github_latest_asset_url "$REPO" "$ASSET")
-[ -n "$url" ] || die "could not find a $ASSET release asset for $REPO"
+url=$(oc_github_latest_asset_url "$REPO" "$ASSET") || die "could not find a $ASSET release asset for $REPO"
 
 tag=$(basename "$(dirname "$url")")
 mkdir -p "$destination"
