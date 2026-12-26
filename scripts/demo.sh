@@ -26,8 +26,8 @@ case "$1" in
         # OC_DEMO_INSTALLED=<version>: a previous install of that version
         # (this installer's version shows the up-to-date screen).
         if [ -n "${OC_DEMO_INSTALLED:-}" ]; then
-            echo "VERSION ${OC_DEMO_VERSION:-0.2.1}"
-            echo "RELEASE Public Beta 0.2.1"
+            echo "VERSION ${OC_DEMO_VERSION:-0.2.2}"
+            echo "RELEASE Public Beta 0.2.2"
             echo "PREVIOUS $OC_DEMO_INSTALLED soc fluidd yes"
         fi
         if [ "${OC_DEMO_OFFLINE:-0}" = 1 ] && [ ! -e "$DEMO_ONLINE" ]; then
@@ -87,8 +87,8 @@ case "$1" in
         echo 'INFO /usr/data|3120 MB free of 5640 MB'
         echo 'INFO FlashForge firmware|1.9.9'
         echo 'INFO Kernel package|2.0.7'
-        echo 'INFO MCU firmware|f0665968f'
-        echo 'INFO OpenCreator|0.2.1, soc'
+        echo 'INFO MCU firmware|3bc29d9b9'
+        echo 'INFO OpenCreator|0.2.2, soc'
         echo 'INFO IP address|wlan0 192.168.1.42'
         echo 'INFOFILE /tmp/opencreator-installer-demo/system-info.txt' ;;
     support-logs)
